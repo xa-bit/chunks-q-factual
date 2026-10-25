@@ -1,0 +1,11 @@
+{
+  "name": "chunks-q-factual",
+  "version": "1.0.0",
+  "description": "教材/陈述性文献的问题生成器（chunks-q 的 factual 专版）：次级扫描文件夹中成对的 -chunks.md + -chunks.jsonl，所有块用同一套提示词生成问题（证据绑定），产物落盘在 chunks 所在文件夹；端口 3218",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node scripts/selftest.js"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>chunks-q · 文本块问题生成器</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="app-header">
+    <h1>❓ chunks-q</h1>
+    <p class="subtitle">文本块 → 微调问题：读取 md-chunks 的 <code>-chunks.jsonl</code>，按"角色→GA 分配表 + 数学触发"为每块分配提问角度后逐块生成问题（证据绑定 + 重合度自查 / Q 检查 / 抽样对比），产物供 q-a 项目生成答案</p>
+    <details id="about-panel" class="about-panel" open>
+      <summary>项目结构与运行流程（每次启动自动扫描）</summary>
+      <div id="about-body" class="about-body">加载中…</div>
+    </details>
+  </header>
+
+  <main class="container">
+    <!-- 处理入口 -->
+    <section class="card">
+      <h2>任务</h2>
+      <div class="scope-bar">
+        <label class="radio-field"><input type="radio" name="mode" value="folder" checked /> 文件夹扫盘（期刊/卷/文献）</label>
+        <label class="radio-field"><input type="radio" name="mode" value="files" /> 指定 -chunks.jsonl 文件（可多个）</label>
+      </div>
+
+      <div id="folder-box">
+        <div class="settings-grid">
+          <label class="field">
+            <span>文献库根目录（期刊/卷/文献，文献目录内含 md-chunks 产物）</span>
+            <input type="text" id="scan-root" placeholder="/mnt/d/papers" style="width: 420px" />
+          </label>
+        </div>
+        <p class="hint">输入约定（md-chunks 产物）：<code>&lt;文献目录&gt;/&lt;stem&gt;-chunks/&lt;stem&gt;-chunks.jsonl</code>；本工具问题产物写入 <code>&lt;文献目录&gt;/&lt;stem&gt;-q/</code>。缺分块文件时请先运行 md-chunks（端口 3216）。</p>
+        <div class="download-bar">
+          <button id="scan-btn" class="secondary">扫描文献库</button>
+          <button id="open-dir-btn" class="secondary" disabled>打开目录</button>
+          <span id="scan-summary" class="summary"></span>
+        </div>
+      </div>
+
+      <div id="files-box" class="hidden">
+        <span class="field-label">-chunks.jsonl 路径（每个输入框一个文件；填完一个点"增加路径"再加下一个）</span>
+        <div id="files-list" class="files-list"></div>
+        <div class="download-bar" style="margin-top: 8px">
+          <button id="files-add-btn" class="secondary" type="button">增加路径</button>
+        </div>
+        <div class="settings-grid">
+          <label class="field">
+            <span>输出目录</span>
+            <input type="text" id="output-dir" placeholder="/mnt/d/try" style="width: 360px" />
+          </label>
+        </div>
+        <div class="download-bar">
+          <button id="scan-files-btn" class="secondary">生成任务清单</button>
+          <span id="files-summary" class="summary"></span>
+        </div>
+      </div>
+
+      <div class="download-bar">
+        <button id="process-btn" class="primary" disabled>开始处理</button>
+        <button id="stop-btn" class="secondary hidden">停止</button>
+        <label class="checkbox-field"><input type="checkbox" id="force" /> 覆盖已存在文件（含分块缓存；不勾选时自动跳过已处理完的块，断点续跑）</label>
+        <span id="process-summary" class="summary"></span>
+      </div>
+      <ul id="task-list" class="download-list"></ul>
+    </section>
+
+    <!-- 浏览分块与问题 -->
+    <section class="card">
+      <h2>浏览（分块 + 问题）</h2>
+      <p class="hint">查看指定 <code>-chunks.jsonl</code> 的每个文本块内容及其生成的问题（问题后标注所属 GA pair，分配按角色 + 数学触发在本工具完成）；浏览的同时会在输出目录生成 <code>&lt;stem&gt;-q-review.md</code>（离线浏览）。运行中的分块缓存（<code>&lt;stem&gt;-q-parts/</code>，尚未合并进最终产物的问题）会以「运行中」标记一并显示，方便中途暂停检查。</p>
+      <div class="settings-grid">
+        <label class="field">
+          <span>分块文件路径（可输入，也可点"选择文件"浏览）</span>
+          <div class="field-row">
+            <input type="text" id="browse-md" placeholder="/mnt/d/try/xxx/xxx-chunks/xxx-chunks.jsonl" style="width: 420px" />
+            <button id="browse-pick-btn" class="secondary" type="button">选择文件…</button>
+          </div>
+        </label>
+        <label class="field">
+          <span>输出目录（留空 = 分块文件同级 &lt;stem&gt;-q/）</span>
+          <input type="text" id="browse-outdir" placeholder="/mnt/d/try" style="width: 300px" />
+        </label>
+      </div>
+      <div class="download-bar">
+        <button id="browse-btn" class="primary">浏览</button>
+        <label class="checkbox-field"><input type="checkbox" id="browse-render-math" checked /> 渲染 LaTeX 公式</label>
+        <button id="browse-open-btn" class="secondary hidden">打开浏览文件所在目录</button>
+        <span id="browse-summary" class="summary"></span>
+      </div>
+      <div id="ga-stats" class="ga-stats hidden"></div>
+      <div id="browse-layout" class="browse-layout hidden">
+        <ul id="chunk-list" class="chunk-list"></ul>
+        <div id="chunk-detail" class="chunk-detail"></div>
+      </div>
+
+      <h3 class="field-label">AI 对比验证提示词（把分块文件连同该提示词发给任意大模型，其返回的问题可与本项目结果对比）</h3>
+      <div class="download-bar">
+        <button id="aiprompt-btn" class="secondary">按当前设置生成提示词</button>
+        <button id="aiprompt-copy-btn" class="secondary hidden">复制到剪贴板</button>
+        <span id="aiprompt-path" class="summary"></span>
+      </div>
+      <div class="field hidden" id="aiprompt-box">
+        <textarea id="aiprompt-text" rows="10" spellcheck="false"></textarea>
+      </div>
+
+      <h3 class="field-label">问题生成提示词预览（对下方“浏览”路径的文献，按当前设置/流程/GA 分配生成将原样发给 LLM 的完整提示词，零 LLM 调用，供人工查验；完整内容落盘 &lt;stem&gt;-q-prompts-preview.md）</h3>
+      <div class="download-bar">
+        <button id="pprev-btn" class="secondary">生成本文献提示词预览</button>
+        <span id="pprev-path" class="summary"></span>
+      </div>
+      <div class="field hidden" id="pprev-box">
+        <textarea id="pprev-text" rows="14" spellcheck="false"></textarea>
+      </div>
+    </section>
+
+    <!-- 文件选择弹窗（服务端目录浏览） -->
+    <div id="pick-modal" class="pick-modal hidden">
+      <div class="pick-dialog">
+        <div class="pick-head">
+          <button id="pick-root-btn" class="secondary mini" type="button">回到根目录</button>
+          <input type="text" id="pick-path" placeholder="/mnt/d/try" style="flex: 1" />
+          <button id="pick-go-btn" class="secondary mini" type="button">前往</button>
+          <button id="pick-close-btn" class="secondary mini" type="button">关闭</button>
+        </div>
+        <ul id="pick-list" class="pick-list"></ul>
+        <p class="hint">点击 📁 进入子目录，点击 📄 选择该 -chunks.jsonl 文件。隐藏目录与 "MinerU output" 已过滤。</p>
+      </div>
+    </div>
+
+    <!-- 设置 -->
+    <section class="card">
+      <h2>设置</h2>
+      <div class="settings-grid">
+        <label class="field">
+          <span>生成语言</span>
+          <select id="set-language" class="browser-select">
+            <option value="en">en（英文问题）</option>
+            <option value="zh-CN">zh-CN（中文问题）</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>问题策略流程（research=按角色分配 GA；factual=所有块同一套提示词）</span>
+          <input type="text" value="factual（固定：所有块同一套提示词）" disabled style="width: 240px" />
+        </label>
+        <label class="field">
+          <span>factual 流程统一 GA（逗号分隔非数学 GA；数学轨道另按内容触发）</span>
+          <input type="text" id="st-flow-factga" style="width: 200px" />
+        </label>
+        <label class="field">
+          <span>每 N 字符 1 个问题</span>
+          <input type="text" id="set-qgl" style="width: 160px" />
+        </label>
+        <label class="field">
+          <span>仅读取前 N 块（0=全部）</span>
+          <input type="text" id="set-chunklimit" style="width: 120px" />
+        </label>
+        <label class="field">
+          <span>最多保留 N 问（0=全部）</span>
+          <input type="text" id="set-qlimit" style="width: 120px" />
+        </label>
+        <label class="field">
+          <span>逐文件间隔（秒）</span>
+          <input type="text" id="set-interval" style="width: 120px" />
+        </label>
+        <label class="checkbox-field" style="margin-top: 22px"><input type="checkbox" id="set-deriv-append" checked /> 前提附加进 chunkContent（q-a 可答前提类问题）</label>
+      </div>
+
+      <h3 class="field-label">模型（本地 llama-server 请在外部自行启动，如 llama-server -m &lt;gguf&gt; -c &lt;ctx&gt; --port 8080；接口地址填入下方）</h3>
+      <div id="models-box"></div>
+
+      <h3 class="field-label">阶段</h3>
+      <div class="check-grid">
+        <label class="checkbox-field"><input type="checkbox" id="st-qgen" checked /> 问题生成（primary）</label>
+        <label class="checkbox-field"><input type="checkbox" id="st-qcheck" checked /> Q 检查（judge，阈值 <input type="text" id="st-qcheck-th" style="width: 46px" value="4" />，批 <input type="text" id="st-qcheck-bs" style="width: 46px" value="8" />）</label>
+        <label class="checkbox-field"><input type="checkbox" id="st-qoverlap" checked /> 重合度自查（本地模型，逐块判断方向重合，阈值 <input type="text" id="st-qoverlap-th" style="width: 46px" value="70" />%）</label>
+        <label class="checkbox-field"><input type="checkbox" id="st-samplecheck" checked /> 抽样对比检查（judge 对抽中块独立生成参考问题并对比，抽 <input type="text" id="st-samplecheck-n" style="width: 46px" value="5" /> 块）</label>
+        <label class="checkbox-field"><input type="checkbox" id="st-mathtrack" checked /> 数学轨道（每块扫描数学触发条件，命中即加入对应数学 GA）</label>
+        <label class="checkbox-field"><input type="checkbox" id="st-multiturn" checked /> 多轮追问（数学轨/引用问题成链，逐轮生成前提/假设追问；追问证据不足自动丢弃）</label>
+        <label class="checkbox-field"><input type="checkbox" id="st-mt-series" checked /> 同证据问题合并为系列链（formula→derive→assumption 深入顺序）</label>
+        <label class="field"><span>非系列成链问题的追问轮数上限</span><input type="text" id="st-mt-rounds" style="width: 60px" value="1" /></label>
+        <label class="checkbox-field"><input type="checkbox" id="st-mergedgen" checked /> 合并生成（每块一次调用覆盖全部 GA，省时省 token；失败自动回退逐 GA）</label>
+      </div>
+
+      <h3 class="field-label">GA 定义库（11 个内置：非数学 6 个按角色分配、数学 5 个按触发启用）—— 分配在本工具完成：此处可改指令或停用（停用的 GA 不参与分配），也用于 AI 对比提示词</h3>
+      <div id="ga-box"></div>
+      <div class="download-bar">
+        <button id="ga-add-btn" class="secondary">添加角度</button>
+        <button id="ga-reset-btn" class="secondary">恢复默认角度</button>
+      </div>
+
+      <h3 class="field-label">问题生成提示词（须含 {{text}} {{number}} {{textLength}}；可选 {{gaInstruction}} 占位注入提问角度，缺省时自动拼接；合并生成使用内置多角度模板）</h3>
+      <label class="field">
+        <textarea id="prompt-en" rows="8" spellcheck="false"></textarea>
+      </label>
+      <div class="download-bar">
+        <button id="prompt-reset-btn" class="secondary">恢复默认提示词</button>
+        <span class="summary">设置自动保存</span>
+      </div>
+
+      <h3 class="field-label">提示词预览（按上方当前表单设置，构建将原样发给 LLM 的完整提示词并展示实际效果；零 LLM 调用，默认用内置示例片段实例化，merged 与逐 GA 各出一份）</h3>
+      <div class="download-bar">
+        <button id="spv-btn" class="secondary">按当前设置预览提示词</button>
+        <button id="spv-copy-btn" class="secondary hidden">复制预览全文</button>
+        <span id="spv-summary" class="summary"></span>
+      </div>
+      <details id="spv-sample-details" class="spv-sample">
+        <summary>自定义示例片段（留空 = 内置示例：带公式的教材片段，可看到统一 GA + 数学触发叠加效果）</summary>
+        <textarea id="spv-sample-text" rows="6" spellcheck="false" placeholder="粘贴一段典型的 chunk 正文（支持 $…$ / $$…$$ LaTeX 公式）。数学轨道按内容触发：含公式或 derive / limit / assumption / definition 等触发词的片段会追加对应数学 GA。"></textarea>
+      </details>
+      <div id="spv-out" class="spv-out"></div>
+    </section>
+
+    <!-- 日志 -->
+    <section class="card">
+      <h2>处理日志</h2>
+      <div class="download-bar">
+        <button id="clear-log-btn" class="secondary">清空日志</button>
+      </div>
+      <ul id="process-log" class="download-list process-log"></ul>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <p>chunks-q：链路 downloader → pdf-md → md-clean → md-chunks → <strong>chunks-q</strong> → q-a；上游分块由 md-chunks（端口 3216）完成。</p>
+  </footer>
+
+  <script src="vendor/katex/katex.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

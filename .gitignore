@@ -1,0 +1,6 @@
+server/state.json
+node_modules/
+*.log
+nohup.out
+__pycache__/
+.DS_Store
