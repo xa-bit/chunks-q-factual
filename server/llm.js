@@ -33,8 +33,9 @@ function extractContent(json) {
  * 单轮对话补全。
  * @param {Object} cfg {endpoint, apiKey, modelId|modelName, temperature, maxTokens}
  * @param {string} prompt 用户提示词
+ * @param {Function} [onUsage] (usage, finishReason)=>void 单次调用 usage 回调（按块/按问分摊用）
  */
-async function chatCompletion(cfg, prompt, { timeoutMs = 600000, retries = 1, system, signal, tokens, stage } = {}) {
+async function chatCompletion(cfg, prompt, { timeoutMs = 600000, retries = 1, system, signal, tokens, stage, onUsage } = {}) {
   if (!cfg || !cfg.endpoint) throw new Error("模型未配置接口地址 (endpoint)");
   const urls = chatUrls(cfg.endpoint);
   let lastErr = null;
@@ -62,9 +63,10 @@ async function chatCompletion(cfg, prompt, { timeoutMs = 600000, retries = 1, sy
         if (!res.ok) throw new Error(`HTTP ${res.status}: ${clip(res.text, 150)}`);
         const content = extractContent(res.json);
         if (!content) throw new Error(`空响应: ${clip(res.text, 150)}`);
-        if (tokens) {
+        if (tokens || onUsage) {
           const fr = res.json && res.json.choices && res.json.choices[0] && res.json.choices[0].finish_reason;
-          recordUsage(tokens, stage || "未标注", res.json && res.json.usage, fr);
+          if (tokens) recordUsage(tokens, stage || "未标注", res.json && res.json.usage, fr);
+          if (onUsage) onUsage(res.json && res.json.usage, fr);
         }
         return content;
       } catch (e) {

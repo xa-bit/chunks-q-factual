@@ -219,11 +219,19 @@ function renderGaPairs(pairs) {
     return;
   }
   list.forEach((pair, i) => {
+    const MATH_GA = ["formula", "derive", "limit", "assumption", "definition"];
+    const gaMode = pair.mode || (MATH_GA.includes(pair.name) ? "trigger" : "always");
     const div = document.createElement("div");
     div.className = "ga-row";
     div.innerHTML = `
       <label class="checkbox-field"><input type="checkbox" data-ga="enabled" ${pair.enabled !== false ? "checked" : ""} /> 启用</label>
       <label class="field"><span>角度名称（GA）</span><input type="text" data-ga="name" value="${pair.name || ""}" style="width: 180px" /></label>
+      <label class="field"><span>分配方式</span>
+        <select data-ga="mode" class="browser-select" style="width: 170px">
+          <option value="always" ${gaMode === "always" ? "selected" : ""}>每块必生成</option>
+          <option value="trigger" ${gaMode === "trigger" ? "selected" : ""}>扫描命中才生成</option>
+        </select>
+      </label>
       <label class="field ga-prompt-field"><span>角度指令（AI 提示词展示用）</span><textarea data-ga="prompt" rows="2">${pair.prompt || ""}</textarea></label>
       <button class="secondary" data-ga-del="${i}">删除</button>
     `;
@@ -245,6 +253,7 @@ function collectGaPairs() {
     name: row.querySelector('[data-ga="name"]').value.trim(),
     prompt: row.querySelector('[data-ga="prompt"]').value.trim(),
     enabled: row.querySelector('[data-ga="enabled"]').checked,
+    mode: row.querySelector('[data-ga="mode"]').value,
   }));
 }
 
@@ -297,8 +306,6 @@ function currentSettings() {
     filesInput: fileRows().join("\n"),
     intervalSec: Number($("set-interval").value) || 0,
     force: $("force").checked,
-    chunkLimit: Number($("set-chunklimit").value) || 0,
-    questionLimit: Number($("set-qlimit").value) || 0,
     taskConfig: {
       questionGenerationLength: Number($("set-qgl").value) || 2000,
       derivationContext: {
@@ -307,7 +314,6 @@ function currentSettings() {
     },
     models: collectModels(),
     pipeline: {
-      factualFlow: { gaNames: $("st-flow-factga").value.split(/[,，]/).map((x) => x.trim()).filter(Boolean) },
       questionGen: { enabled: $("st-qgen").checked, modelKey: "primary", merged: $("st-mergedgen").checked },
       questionCheck: {
         enabled: $("st-qcheck").checked,
@@ -315,17 +321,23 @@ function currentSettings() {
         threshold: Number($("st-qcheck-th").value) || 4,
         batchSize: Number($("st-qcheck-bs").value) || 8,
       },
+      formatCheck: {
+        enabled: $("st-fmtllm").checked,
+        modelKey: "judge",
+        batchSize: Number($("st-fmtllm-bs").value) || 16,
+      },
       qOverlap: {
         enabled: $("st-qoverlap").checked,
         modelKey: "primary",
         threshold: Number($("st-qoverlap-th").value) || 70,
+        global: $("st-qoverlap-global").checked,
+        globalBatchSize: Number($("st-qoverlap-gbs").value) || 30,
       },
       sampleCheck: {
         enabled: $("st-samplecheck").checked,
         modelKey: "judge",
         sampleChunks: Number($("st-samplecheck-n").value) || 5,
       },
-      mathTrack: { enabled: $("st-mathtrack").checked },
       multiTurn: { enabled: $("st-multiturn").checked, nonMath: true, series: $("st-mt-series").checked, maxRounds: Number($("st-mt-rounds").value) || 1 },
     },
     gaPairs: collectGaPairs(),
@@ -341,24 +353,24 @@ function applySettings(s) {
   renderFileRows((s.filesInput || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean));
   $("set-interval").value = s.intervalSec ?? 3;
   $("force").checked = !!s.force;
-  $("set-chunklimit").value = s.chunkLimit ?? 0;
-  $("set-qlimit").value = s.questionLimit ?? 0;
   $("set-qgl").value = s.taskConfig?.questionGenerationLength ?? 2000;
   $("set-deriv-append").checked = s.taskConfig?.derivationContext?.appendToChunk !== false;
   $("st-multiturn").checked = s.pipeline?.multiTurn?.enabled !== false;
   $("st-mt-series").checked = s.pipeline?.multiTurn?.series !== false;
   $("st-mt-rounds").value = s.pipeline?.multiTurn?.maxRounds ?? 1;
-  $("st-flow-factga").value = (s.pipeline?.factualFlow?.gaNames?.length ? s.pipeline.factualFlow.gaNames : ["fact", "relation"]).join(", ");
   $("st-qgen").checked = s.pipeline?.questionGen?.enabled !== false;
   $("st-mergedgen").checked = s.pipeline?.questionGen?.merged !== false;
   $("st-qcheck").checked = s.pipeline?.questionCheck?.enabled !== false;
   $("st-qcheck-th").value = s.pipeline?.questionCheck?.threshold ?? 4;
   $("st-qcheck-bs").value = s.pipeline?.questionCheck?.batchSize ?? 8;
+  $("st-fmtllm").checked = s.pipeline?.formatCheck?.enabled !== false;
+  $("st-fmtllm-bs").value = s.pipeline?.formatCheck?.batchSize ?? 16;
   $("st-qoverlap").checked = s.pipeline?.qOverlap?.enabled !== false;
   $("st-qoverlap-th").value = s.pipeline?.qOverlap?.threshold ?? 70;
+  $("st-qoverlap-global").checked = s.pipeline?.qOverlap?.global !== false;
+  $("st-qoverlap-gbs").value = s.pipeline?.qOverlap?.globalBatchSize ?? 30;
   $("st-samplecheck").checked = s.pipeline?.sampleCheck?.enabled !== false;
   $("st-samplecheck-n").value = s.pipeline?.sampleCheck?.sampleChunks ?? 5;
-  $("st-mathtrack").checked = s.pipeline?.mathTrack?.enabled !== false;
   renderModels(s.models || {});
   renderGaPairs(s.gaPairs || []);
   if (s.prompts?.en) $("prompt-en").value = s.prompts.en;
@@ -422,6 +434,7 @@ function updateProcessBtn() {
   const hasReady = entries.some((e) => e.status === "ready");
   const canForce = $("force").checked && entries.length > 0;
   $("process-btn").disabled = !(hasReady || canForce);
+  $("quota-preview-btn").disabled = entries.length === 0;
 }
 
 async function doScan(silent) {
@@ -521,6 +534,34 @@ $("process-btn").addEventListener("click", async () => {
 });
 
 $("clear-log-btn").addEventListener("click", () => ($("process-log").innerHTML = ""));
+
+// 问题数量预览：按当前「每 N 字符 1 问」设置，直接扫描各任务的输入文件，预览每块将生成的问题数
+$("quota-preview-btn").addEventListener("click", async () => {
+  const targets = entries.filter((e) => e.inputPath);
+  if (!targets.length) return alert("请先扫描文献库/生成任务清单");
+  const btn = $("quota-preview-btn");
+  btn.disabled = true;
+  const box = $("quota-preview");
+  box.classList.remove("hidden");
+  box.innerHTML = "<p class=\"hint\">扫描中…</p>";
+  let totalFiles = 0, totalQ = 0, html = "";
+  for (const e of targets) {
+    try {
+      const r = await api("/api/quota-preview", { inputPath: e.inputPath });
+      totalFiles++;
+      totalQ += r.totalQuestions;
+      const rows = r.chunks
+        .map((c) => `<tr><td>${c.index}</td><td>${c.summary}</td><td>${c.charLen}</td><td>${c.skipGen ? "跳过" : c.quota}</td></tr>`)
+        .join("");
+      html += `<div class="quota-file"><b>${r.stem}</b>：${r.chunkCount} 块（生成 ${r.generatingChunks} 块）→ 共 <b>${r.totalQuestions}</b> 问（N=${r.n}，四舍五入、每块至少 1 问）`
+        + `<details><summary>各块明细</summary><table class="stats-table"><thead><tr><th>块</th><th>章节</th><th>字符数</th><th>问题数</th></tr></thead><tbody>${rows}</tbody></table></details></div>`;
+    } catch (err) {
+      html += `<div class="quota-file"><b>${e.stem || "未命名"}</b>：✗ ${err.message}</div>`;
+    }
+  }
+  box.innerHTML = `<p class="hint">共 ${totalFiles} 个文件，单角度口径预计生成 <b>${totalQ}</b> 问</p>` + html;
+  btn.disabled = entries.length === 0;
+});
 $("prompt-reset-btn").addEventListener("click", () => {
   if (defaults.promptEn) {
     $("prompt-en").value = defaults.promptEn;
@@ -593,19 +634,26 @@ function mathPre(className, text) {
 
 let browseData = null;
 
+const fmtNum = (n) => (n == null ? "—" : Number(n).toLocaleString("en-US"));
+/** tokens 展示：总量 + prompt/completion 拆分（缺 usage 的旧产物显示 —） */
+const fmtTok = (t) => (t && Number.isFinite(t.totalTokens) ? `${fmtNum(t.totalTokens)} tok（p ${fmtNum(t.promptTokens)} + c ${fmtNum(t.completionTokens)}${t.calls ? `，${t.calls} 次调用` : ""}）` : null);
+
 async function openBrowse({ inputPath, outDir }) {
   if (!inputPath) throw new Error("缺少 -chunks.jsonl 路径");
   $("browse-md").value = inputPath;
-  if (outDir !== undefined) $("browse-outdir").value = outDir || "";
+
   $("browse-summary").textContent = "加载中…";
-  const data = await api("/api/browse", { inputPath, outDir: $("browse-outdir").value.trim() });
+  const data = await api("/api/browse", { inputPath, outDir });
   browseData = data;
   $("browse-layout").classList.remove("hidden");
   $("browse-open-btn").classList.remove("hidden");
   const kept = data.keptQuestions ?? data.totalQuestions;
   const profile = data.profile || {};
   const partsNote = data.parts && data.parts.rowCount ? ` · 运行中缓存 ${data.parts.chunkCount} 块/${data.parts.rowCount} 问` : "";
-  $("browse-summary").textContent = `${data.stem}：共 ${data.chunks.length} 块 · 保留 ${kept}/${data.totalQuestions} 问${
+  const tokNote = data.tokens
+    ? ` · tokens 共 ${fmtTok(data.tokens)}${data.tokens.missingUsage ? `（${data.tokens.missingUsage} 次调用未返回 usage 未计入）` : ""}`
+    : "";
+  $("browse-summary").textContent = `${data.stem}：共 ${data.chunks.length} 块 · 保留 ${kept}/${data.totalQuestions} 问${tokNote}${
     data.gaPairs.length ? " · GA: " + data.gaPairs.join(", ") : ""
   }${profile.docType ? ` · 类型 ${profile.docType}（${profile.flow === "factual" ? "陈述性流程" : "科研流程"}）` : ""}（问题来源：${data.questionsFrom === "all" ? "全部问题（含剔除）" : "仅保留问题"}）· 离线文件：${data.reviewPath}${partsNote}`;
   renderGaStats(data.stats);
@@ -625,7 +673,7 @@ function renderGaStats(stats) {
 
   const head = document.createElement("p");
   head.className = "hint";
-  head.textContent = `生成 ${stats.generated} 问 → 保留 ${stats.kept}（剔除 ${stats.excluded ?? 0}${stats.excludedByOverlap ? `：重合度 ${stats.excludedByOverlap}` : ""}${stats.excludedByQCheck ? `，Q 检查 ${stats.excludedByQCheck}` : ""}）`;
+  head.textContent = `生成 ${stats.generated} 问 → 保留 ${stats.kept}（剔除 ${stats.excluded ?? 0}${stats.excludedByFormat ? `：格式(规则) ${stats.excludedByFormat}` : ""}${stats.excludedByFormatLlm ? `，格式(LLM) ${stats.excludedByFormatLlm}` : ""}${stats.excludedByOverlap ? `，重合度 ${stats.excludedByOverlap}` : ""}${stats.excludedByOverlapGlobal ? `，跨块重合 ${stats.excludedByOverlapGlobal}` : ""}${stats.excludedByQCheck ? `，Q 检查 ${stats.excludedByQCheck}` : ""}${stats.excludedByOrphan ? `，孤儿追问 ${stats.excludedByOrphan}` : ""}）`;
   box.appendChild(head);
 
   const gaNames = Object.keys(stats.byGa || {});
@@ -672,10 +720,6 @@ function renderGaStats(stats) {
   }
 }
 
-function renderChunkList() {
-  const list = $("chunk-list");
-  list.innerHTML = "";
-  const ROLE_BADGE = { overview: "聚合概览", results: "结果整体", intro: "引言", methods: "方法", backmatter: "附属·不生成", captions: "题注·不生成" };
 /** 紧凑标题：Chunk N - sections · GA: … - premises: …（与 server/util.js chunkHeadingLine 同规则） */
 function chunkTitle(c) {
   const heads = [];
@@ -715,6 +759,10 @@ function chunkTitle(c) {
   return "Chunk " + c.index + " - " + sections + gas + premisePart + (c.skipGen ? " · ⏭ skip question generation" : "");
 }
 
+function renderChunkList() {
+  const list = $("chunk-list");
+  list.innerHTML = "";
+  const ROLE_BADGE = { overview: "聚合概览", results: "结果整体", intro: "引言", methods: "方法", backmatter: "附属·不生成", captions: "题注·不生成" };
   for (const c of browseData.chunks) {
     const kept = c.questions.filter((q) => !q.excluded).length;
     const li = document.createElement("li");
@@ -729,7 +777,8 @@ function chunkTitle(c) {
     if (Array.isArray(c.gas) && c.gas.length) badges.push("GA: " + c.gas.join("+"));
     if (c.premise) badges.push(`前提 ${(c.premiseRefs || []).length} 条`);
     const partN = c.questions.filter((q) => q.fromParts).length;
-    meta.textContent = `${c.charLen} 字符 · 保留 ${kept}/${c.questions.length} 问${partN ? `（含运行中 ${partN}）` : ""}${badges.length ? " · " + badges.join(" · ") : ""}`;
+    const tokStr = fmtTok(c.tokens);
+    meta.textContent = `${c.charLen} 字符 · 保留 ${kept}/${c.questions.length} 问${partN ? `（含运行中 ${partN}）` : ""}${tokStr ? ` · ${tokStr}` : ""}${badges.length ? " · " + badges.join(" · ") : ""}`;
     li.appendChild(head);
     li.appendChild(meta);
     if (c.skipGen) li.classList.add("skip-gen");
@@ -752,7 +801,10 @@ function showChunk(index) {
   const kept = c.questions.filter((q) => !q.excluded).length;
   const meta = document.createElement("p");
   meta.className = "hint";
-  meta.textContent = `${c.charLen} 字符 · 保留 ${kept}/${c.questions.length} 个问题（红色为未通过检查、已剔除）`;
+  const chunkTok = fmtTok(c.tokens);
+  meta.textContent = `${c.charLen} 字符 · 保留 ${kept}/${c.questions.length} 个问题（红色为未通过检查、已剔除）${chunkTok ? ` · 本块 tokens ${chunkTok}` : ""}`;
+  if (chunkTok && c.tokens && c.tokens.fromQuestions) meta.title = "由该块各问题分摊值合计（仅生成调用；本块的重合度/抽样调用见 -q-stats.json）";
+  else if (chunkTok) meta.title = "该块生成/追问/重合度/抽样调用的合计（含未分摊到问题上的部分）";
   detail.appendChild(h);
   detail.appendChild(meta);
 
@@ -818,7 +870,8 @@ function showChunk(index) {
     if (q.excluded) {
       const mark = document.createElement("span");
       mark.className = "excluded-mark";
-      mark.textContent = ` ✗ 已剔除（${q.excludedBy === "overlap" ? "重合度" : q.excludedBy === "orphan" ? "孤儿追问" : "Q 检查"}）`;
+      const WHY = { format: "格式（规则）", formatLlm: "格式（LLM）", overlap: "重合度", overlapGlobal: "跨块重合度", orphan: "孤儿追问" };
+      mark.textContent = ` ✗ 已剔除（${WHY[q.excludedBy] || "Q 检查"}）`;
       line.appendChild(mark);
     }
     li.appendChild(line);
@@ -831,11 +884,26 @@ function showChunk(index) {
       const o = q.qOverlap;
       parts.push(`重合度：${o.overlap}%${o.keep === false ? " ✗" : ""}${o.reason ? " · " + o.reason : ""}`);
     }
+    if (q.qOverlapGlobal) {
+      const o = q.qOverlapGlobal;
+      parts.push(`跨块重合：${o.overlap}%${o.keep === false ? " ✗" : ""}${o.dupOfChunk != null ? `（雷同来自块 ${o.dupOfChunk}）` : ""}${o.reason ? " · " + o.reason : ""}`);
+    }
+    if (q.formatCheck && q.formatCheck.ok === false) {
+      parts.push(`格式：✗ ${(q.formatCheck.hits || []).join("；")}`);
+    }
+    if (q.formatLlm && q.formatLlm.keep === false) {
+      parts.push(`格式（LLM）：✗ ${q.formatLlm.issue ? q.formatLlm.issue + " · " : ""}${q.formatLlm.reason || ""}`);
+    }
     if (q.sampleCheck) {
       const s = q.sampleCheck;
       parts.push(`抽样：${s.score}/5${s.covered === true ? " · 已覆盖" : s.covered === false ? " · 未覆盖" : ""}${s.reason ? " · " + s.reason : ""}`);
     }
+    if (q.tokens && Number.isFinite(q.tokens.totalTokens)) {
+      parts.push(`tokens：${fmtNum(q.tokens.totalTokens)}（p ${fmtNum(q.tokens.promptTokens)} + c ${fmtNum(q.tokens.completionTokens)}）`);
+    }
     chip.textContent = parts.join("　");
+    const tokPart = q.tokens && Number.isFinite(q.tokens.totalTokens);
+    if (tokPart) chip.title = "生成该问的调用 usage 均摊（该次调用 prompt+completion ÷ 产出问题数）";
     li.appendChild(chip);
     if (q.evidence && q.evidence.quote) {
       const ev = document.createElement("div");
@@ -850,7 +918,7 @@ function showChunk(index) {
 }
 
 $("browse-btn").addEventListener("click", () =>
-  openBrowse({ inputPath: $("browse-md").value.trim(), outDir: $("browse-outdir").value.trim() }).catch((e) =>
+  openBrowse({ inputPath: $("browse-md").value.trim() }).catch((e) =>
     alert("浏览失败: " + e.message)
   )
 );
@@ -872,7 +940,6 @@ $('pprev-btn').addEventListener('click', async () => {
   try {
     const r = await api('/api/prompt-preview', {
       inputPath,
-      outDir: $('browse-outdir').value.trim(),
       settings: currentSettings(), // 直传表单当前值：预览即时反映尚未自动保存的改动
     });
     $('pprev-box').classList.remove('hidden');
@@ -926,7 +993,7 @@ $("spv-btn").addEventListener("click", async () => {
     $("spv-copy-btn").classList.remove("hidden");
     pathOut.textContent =
       `✔ ${r.sampleSource === "custom" ? "自定义示例片段" : "内置示例片段"} · 流程 ${r.flow} · 语言 ${r.lang} · merged ${r.merged ? "开" : "关"} · ` +
-      `数学轨道 ${r.mathOn ? "开" : "关"} · GA: ${(r.gaUsed || []).join("+") || "—"} · 共 ${(r.sections || []).length} 份提示词`;
+      `GA: ${(r.gaUsed || []).join("+") || "—"} · 共 ${(r.sections || []).length} 份提示词`;
   } catch (e) {
     pathOut.textContent = "✗ 预览失败：" + e.message;
   }
@@ -948,7 +1015,6 @@ $("aiprompt-btn").addEventListener("click", async () => {
   try {
     const r = await api("/api/aiprompt", {
       inputPath: $("browse-md").value.trim(),
-      outDir: $("browse-outdir").value.trim(),
     });
     $("aiprompt-box").classList.remove("hidden");
     $("aiprompt-copy-btn").classList.remove("hidden");

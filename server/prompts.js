@@ -31,9 +31,9 @@ const QUESTION_PROMPT_EN = `
 ## Constraints:
 1. Every question must be grounded strictly in the provided text; no external information or hypothetical scenarios.
 2. Cover diverse themes, layers, or perspectives from the passage; avoid clustering around one segment.
-3. Do not include questions about meta information (author, chapters, table of contents, etc.).
-4. Avoid phrases such as "in the report/article/literature/table"; questions must read naturally and be fully self-contained.
-5. Produce at least {{number}} questions with consistent formatting.
+3. Do not include questions about meta information (author, preface, chapter/section numbering, page numbers, figure or table numbering, etc.).
+4. NEVER reference the source material: no "in the passage", "in the text", "the passage states", "according to the text", "as mentioned above", "in the book/textbook", "this chapter/this section", "Figure 2.1", "Table 3.2", or any similar phrase. The test: a reader who has NEVER seen the source must be able to read the question alone, understand exactly what is asked, and answer it — the question must stand completely on its own, with no dependence on any document.
+5. Produce exactly {{number}} questions with consistent formatting. This is a strict quota: never output more than {{number}} questions; only produce fewer if the text genuinely cannot support {{number}} grounded questions.
 
 {{gaInstruction}}
 {{roleGuide}}
@@ -73,9 +73,9 @@ const QUESTION_PROMPT_ZH = `
 ## Constraints:
 1. 所有问题必须严格依据原文内容，不得添加外部信息或假设情境。
 2. 问题需覆盖文本的不同主题、层级或视角，避免集中于单一片段。
-3. 禁止输出与材料元信息相关的问题（如作者、章节、目录等）。
-4. 问题不得包含“报告/文章/文献/表格中提到”等表述，需自然流畅、自包含。
-5. 输出不少于 {{number}} 个问题，且保持格式一致。
+3. 禁止输出与材料元信息相关的问题（如作者、前言、章节编号、页码、图表编号等）。
+4. 问题绝不得指向来源材料：不得出现“文中/原文/本段/该片段/这段文字/如上所述/上述内容/本书/教材/本章/本节/图 2.1/表 3.2”等表述。检验标准：从未见过原文的读者只读问题本身，就能明白问的是什么并作答——问题必须完全独立成立，不依赖任何文档。
+5. 恰好生成 {{number}} 个问题，且保持格式一致。这是严格配额：输出不得超过 {{number}} 个；仅当原文确实不足以支撑 {{number}} 个有据可依的问题时才允许少于该数量。
 
 {{gaInstruction}}
 {{roleGuide}}
@@ -189,7 +189,7 @@ function roleGuideBlock(role, lang) {
  */
 const QCHECK_PROMPT = `You are a strict reviewer of fine-tuning QA data generated from an academic paper.
 For EACH question below, score 1-5 on:
-- self-contained: understandable without seeing the paper (no "the paper/these authors/Figure X" style dangling references)
+- self-contained: understandable without seeing the paper (no "the paper/the passage/the text/these authors/Figure X/Table X/as mentioned above" style dangling references)
 - specific & answerable: asks a concrete, non-trivial question answerable from the paper
 - non-duplicate: not a rephrasing of another question in the list
 - language: grammatical and clean
@@ -225,6 +225,53 @@ Rules:
 - keep=true otherwise. Judge substance, not wording. No extra text.`;
 
 /**
+ * 跨块重合度自查（qOverlap 全局轮次，全部块生成合并后统一进行）：问题来自同一文献的
+ * 不同文本块，只有方向真正雷同时才判重合（跨块措辞相近但指向不同章节内容不算）。
+ * 占位符同 OVERLAP_PROMPT；payload 额外带 "chunk" 字段（来源块号）。
+ */
+const OVERLAP_GLOBAL_PROMPT = `You are reviewing candidate questions generated from DIFFERENT text chunks of the same document (each item's "chunk" field gives its source chunk).
+For EACH question, estimate how much its questioning direction overlaps with the most similar OTHER question in the list FROM A DIFFERENT CHUNK.
+Two questions overlap too much ONLY if they ask essentially the same thing (same fact / aspect / target about the same content), even when worded differently. Questions about different sections, different quantities, or different mechanisms do NOT overlap merely because their phrasing is similar.
+
+Questions (JSON; "track" = math for math-track questions, non-math otherwise; "chunk" = source chunk index):
+{{questions}}
+
+Return ONLY a JSON array with exactly one item per question:
+[{"index": 1, "overlap": 85, "dupOf": 3, "keep": false, "reason": "same target as #3 (chunk 5)"}]
+Rules:
+- overlap: 0-100 percent direction overlap with the most similar other question from a DIFFERENT chunk (0 when unique)
+- dupOf: index of that most similar question, or null
+- keep=false ONLY when overlap >= {{threshold}} and dupOf refers to a question from a different chunk
+- Cross-track duplicates: when a math-track question and a non-math-track question overlap too much, keep the math-track one and mark the non-math one keep=false
+- When in doubt, keep=true. Judge substance, not wording. No extra text.`;
+
+/**
+ * 问题格式自查（formatCheck 阶段，LLM 轮次，judge 模型）：按核心原则判定——
+ * 问题必须能脱离来源文本独立成立。规则式自查（FORMAT_VIOLATION_PATTERNS）只覆盖
+ * 已知模式（in the passage / 文中 等），本提示词按原则兜底未来未知表达：
+ * 显式来源引用、隐式来源依赖（悬空来源动词）、文档元信息，一律 keep=false。
+ * 占位符：{{questions}} 为 [{index, question, turn}]。
+ */
+const FORMAT_CHECK_PROMPT = `You are a strict format auditor for fine-tuning / benchmark QA data.
+Core principle: EVERY question must stand COMPLETELY ALONE. Imagine a reader who has NEVER seen the source document — from the question text alone they must know exactly what is being asked and be able to answer it. The question must not depend on, point to, or implicitly assume any source text, in any language or wording.
+
+Reject (keep=false) a question when it:
+1. Explicitly references the source: "in the passage", "in the text", "the passage states", "according to the text/chapter/book/paper", "as mentioned above", "this chapter/this section", "Figure 2.1", "Table 3.2", "文中", "原文", "本章", "如上所述", or ANY similar phrase.
+2. Implicitly depends on the source: dangling source verbs without a concrete subject, e.g. "What size range is given for X?" (given where?), "What is stated about Y?", "Which zone is described as Z?" (where the describing source is assumed rather than named).
+3. Asks about the document itself: author, preface, chapter/section numbering, page numbers, figure or table numbering.
+
+Accept (keep=true) questions that name a concrete subject and ask directly, e.g. "What is the size range of microzooplankton?"
+
+Turn awareness: items with "turn": 2 are conversational follow-ups. For them, judge standalone-ness relative to that context — pronouns are acceptable once the first-round question (and its answer) are known — but explicit source references ("in the passage" etc.) are still rejected.
+
+Questions (JSON):
+{{questions}}
+
+Return ONLY a JSON array, exactly one item per question:
+[{"index": 1, "keep": false, "issue": "in the passage", "reason": "one short sentence"}]
+Rules: "issue" = the violating phrase or dependency type (empty when keep=true). keep=true when the question stands alone. No extra text.`;
+
+/**
  * 抽样对比检查（sampleCheck 阶段，厂商/judge 模型）：
  * 对抽中的块用 judge 独立生成参考问题，再与本地模型的问题逐条对比打分。
  * 占位符：{{local}} 本地问题 JSON 数组；{{reference}} 参考问题 JSON 数组。
@@ -256,7 +303,7 @@ const MERGED_QUESTION_PROMPT_EN = `
 ## Profile:
 - Description: You generate fine-tuning questions from a passage, covering ALL assigned questioning angles (GAs) in one pass.
 - Input Length: {{textLength}} characters
-- Output Goal: at least {{number}} questions in TOTAL, distributed across ALL assigned angles.
+- Output Goal: exactly {{number}} questions in TOTAL (strict quota — never exceed it), distributed across ALL assigned angles.
 
 ## Assigned angles (GA) for THIS passage:
 {{gasBlock}}
@@ -268,8 +315,8 @@ const MERGED_QUESTION_PROMPT_EN = `
 
 ## Constraints:
 1. Every question must be grounded strictly in the provided text; no external information or hypothetical scenarios.
-2. Do not ask about meta information (authors, journal, section numbers, table of contents).
-3. Avoid phrases such as "in the report/article/literature/table".
+2. Do not ask about meta information (authors, preface, chapter/section numbering, page numbers, figure or table numbering).
+3. NEVER reference the source material: no "in the passage", "in the text", "the passage states", "according to the text", "as mentioned above", "in the book/textbook", "this chapter/this section", "Figure 2.1", "Table 3.2", or any similar phrase. The test: a reader who has NEVER seen the source must be able to read the question alone, understand exactly what is asked, and answer it — the question must stand completely on its own.
 4. Each question belongs to EXACTLY ONE assigned angle — pick the best-fitting angle, do not duplicate across angles.
 
 {{gaInstruction}}
@@ -292,7 +339,7 @@ const MERGED_QUESTION_PROMPT_ZH = `
 ## Profile:
 - Description: 你从一段文本中为微调数据集生成问题，一次性覆盖全部分配的提问角度（GA）。
 - Input Length: {{textLength}} 字
-- Output Goal: 合计生成不少于 {{number}} 个问题，并均匀分布到全部分配角度。
+- Output Goal: 合计恰好生成 {{number}} 个问题（严格配额，不得超过），并均匀分布到全部分配角度。
 
 ## 本片段分配的提问角度（GA）：
 {{gasBlock}}
@@ -304,8 +351,8 @@ const MERGED_QUESTION_PROMPT_ZH = `
 
 ## Constraints:
 1. 所有问题必须严格依据原文内容，不得添加外部信息或假设情境。
-2. 禁止输出与材料元信息相关的问题（如作者、章节、目录等）。
-3. 问题不得包含“报告/文章/文献/表格中提到”等表述，需自然流畅、自包含。
+2. 禁止输出与材料元信息相关的问题（如作者、前言、章节编号、页码、图表编号等）。
+3. 问题绝不得指向来源材料：不得出现“文中/原文/本段/该片段/这段文字/如上所述/本书/本章/本节”等表述。检验标准：从未见过原文的读者只读问题本身，就能明白问的是什么并作答——问题必须完全独立成立。
 4. 每个问题归属恰好一个分配角度——选择最贴合的角度，角度间不得重复。
 
 {{gaInstruction}}
@@ -399,6 +446,8 @@ module.exports = {
   QUESTION_PROMPT_ZH,
   QCHECK_PROMPT,
   OVERLAP_PROMPT,
+  OVERLAP_GLOBAL_PROMPT,
+  FORMAT_CHECK_PROMPT,
   SAMPLE_COMPARE_PROMPT,
   FOLLOWUP_PROMPT,
   MERGED_QUESTION_PROMPT_EN,

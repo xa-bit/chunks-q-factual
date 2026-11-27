@@ -33,10 +33,12 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 
-const { chatCompletion, newTokenStats, preflightModel } = require("./llm");
+const { chatCompletion, newTokenStats, recordUsage, preflightModel } = require("./llm");
 const {
   QCHECK_PROMPT,
   OVERLAP_PROMPT,
+  OVERLAP_GLOBAL_PROMPT,
+  FORMAT_CHECK_PROMPT,
   SAMPLE_COMPARE_PROMPT,
   FOLLOWUP_PROMPT,
   extractJson,
@@ -48,7 +50,7 @@ const {
   buildMergedQuestionPrompt,
 } = require("./prompts");
 const { verifyEvidence, autoEvidence, normText, questionChunkContent, seededShuffle, batchesOf } = require("./qutil");
-const { ROLE_LABELS, trackOf, assignGasFactual } = require("./ga");
+const { ROLE_LABELS, trackOf, assignGasFactual, defaultGaMode } = require("./ga");
 const { chunksStem, outputPaths } = require("./scanner");
 const { loadChunksFile, loadQuestionsFile, writeReviewFile } = require("./review");
 const { sleep, nowIso, clip } = require("./util");
@@ -123,6 +125,71 @@ function chainEligible(q) {
 }
 
 /**
+ * 把一次 LLM 调用的 usage 均摊到该调用产出的问题上（写入 q.tokens，浏览页按问展示）；
+ * prompt/completion/total 分别取整，尾差归最后一个问题；usage 缺失时不标记。
+ */
+function assignQuestionShares(usage, produced) {
+  if (!usage || !Number.isFinite(usage.prompt_tokens) || !produced.length) return;
+  const p = Number(usage.prompt_tokens) || 0;
+  const c = Number(usage.completion_tokens) || 0;
+  const t = Number(usage.total_tokens) || p + c;
+  const n = produced.length;
+  const rp = Math.floor(p / n);
+  const rc = Math.floor(c / n);
+  const rt = Math.floor(t / n);
+  produced.forEach((q, i) => {
+    const last = i === n - 1;
+    q.tokens = {
+      promptTokens: rp + (last ? p - rp * n : 0),
+      completionTokens: rc + (last ? c - rc * n : 0),
+      totalTokens: rt + (last ? t - rt * n : 0),
+    };
+  });
+}
+
+/** 合并两个 token 统计（dst 就地累加 src，用于把抽样调用归并到块统计） */
+function mergeTokenStats(dst, src) {
+  if (!dst || !src) return dst;
+  dst.calls += src.calls;
+  dst.promptTokens += src.promptTokens;
+  dst.completionTokens += src.completionTokens;
+  dst.totalTokens += src.totalTokens;
+  dst.missingUsage += src.missingUsage;
+  return dst;
+}
+
+/**
+ * 问题格式违规模式（问题格式自查，规则式零 LLM）：命中任一模式即判为引用了来源材料/
+ * 元信息，不适合微调/benchmark 语料。英文按词边界，中文直接子串。与 prompts.js 各模板
+ * Constraints 第 3/4 条同步维护。
+ */
+const FORMAT_VIOLATION_PATTERNS = [
+  { re: /\b(in|from|according to|based on)\s+the\s+(passage|text|textbook|book|chapter|section|paragraph|excerpt|fragment|article|paper|document|source|material)\b/i, label: "in/from the passage·text 等来源指向" },
+  { re: /\b(this|that|above|following)\s+(passage|text|textbook|book|chapter|section|paragraph|excerpt|fragment)\b/i, label: "this/the passage·text 等来源指向" },
+  { re: /\bthe\s+(passage|text|fragment|excerpt|article)\s+(state|states|describe|describes|mention|mentions|define|defines|explain|explains|say|says|note|notes|claim|claims|argue|argues|discuss|discusses|provide|provides|give|gives|indicate|indicates)\b/i, label: "the passage states 类表述" },
+  { re: /\b(as|is|are|was|were)\s+(mentioned|stated|noted|provided|given)\b/i, label: "as mentioned/stated/given 类来源表述" },
+  { re: /\b(is|are|was|were)\s+(described|discussed|defined|explained|shown)(?!\s+by\b)/i, label: "is described/given 类来源表述（described by … 除外）" },
+  { re: /\b(mentioned|described|stated|shown|discussed|defined)\s+(above|in the text|in the passage|earlier|previously)\b/i, label: "described above 类表述" },
+  { re: /\b(according to|in)\s+(the\s+)?(author|authors|writer|paper|article|study|book|textbook)\b/i, label: "according to the paper/author 类表述" },
+  { re: /\b(figure|fig\.?|table|equation|eq\.?|section|chapter)\s*\d+([\-.]\d+)?\b/i, label: "图表/公式/章节编号引用" },
+  { re: /(文中|原文|本段|该段|这段文字|这段文本|如上所述|上述内容|上述文本|如前所述|下述|本书|本教材|教材中|本章|本节|该节|该章|章节中|图\s*\d|表\s*\d)/, label: "文中/本段/本章 等来源指向" },
+];
+
+/** 单问格式自查：命中违规模式返回 {ok:false, hits}，否则 {ok:true} */
+function formatCheckQuestion(question) {
+  const text = String(question || "");
+  const hits = FORMAT_VIOLATION_PATTERNS.filter((p) => p.re.test(text)).map((p) => p.label);
+  return hits.length ? { ok: false, hits } : { ok: true };
+}
+
+/** 批量格式自查：写入 q.formatCheck（后续剔除阶段据此排除，excludedBy="format"） */
+function runFormatCheck(questions) {
+  for (const q of questions || []) {
+    q.formatCheck = formatCheckQuestion(q.question);
+  }
+}
+
+/**
  * 问题行构造（溯源保证）：每个问题必须携带来源块 index/name/content。
  * chunkContent 为空时抛错——宁可失败也不产出无法溯源的问题行。
  */
@@ -145,7 +212,11 @@ function toQuestionRow(q, i, stem) {
     evidence: q.evidence || null,
     qCheck: q.qCheck || null,
     qOverlap: q.qOverlap || null,
+    qOverlapGlobal: q.qOverlapGlobal || null, // 跨块重合度自查结果（全局轮次；旧产物无）
+    formatCheck: q.formatCheck || null, // 规则式格式自查（命中来源指向表述）
+    formatLlm: q.formatLlm || null, // LLM 格式自查（能否脱离来源文本独立成立；旧产物无）
     sampleCheck: q.sampleCheck || null,
+    tokens: q.tokens || null, // 生成该问的调用 usage 分摊（浏览页按问展示；旧产物无此字段）
     excluded: q.excluded === true,
     excludedBy: q.excludedBy || null,
   };
@@ -240,6 +311,9 @@ function buildStats({ questions, gaPairNames, sampleSummary }) {  const byGa = {
     excluded: (questions || []).filter((q) => q.excluded).length,
     excludedByQCheck: (questions || []).filter((q) => q.excludedBy === "qCheck").length,
     excludedByOrphan: (questions || []).filter((q) => q.excludedBy === "orphan").length,
+    excludedByFormat: (questions || []).filter((q) => q.excludedBy === "format").length,
+    excludedByFormatLlm: (questions || []).filter((q) => q.excludedBy === "formatLlm").length,
+    excludedByOverlapGlobal: (questions || []).filter((q) => q.excludedBy === "overlapGlobal").length,
     seriesCount: new Set((questions || []).filter((q) => q.series).map((q) => q.series)).size,
     excludedByOverlap: (questions || []).filter((q) => q.excludedBy === "overlap").length,
     overlapChecked,
@@ -283,15 +357,14 @@ function loadChunksInput(chunksPath, log) {
  * @returns {{flow:"factual", source:string, mathOn:boolean}}
  */
 function assignChunkGas(chunks, settings) {
-  const mathOn = settings.pipeline.mathTrack?.enabled !== false;
   for (const c of chunks) {
     if (c.skipGen) {
       c.gas = [];
       continue;
     }
-    c.gas = assignGasFactual(String(c.content || ""), settings, { mathTrack: mathOn });
+    c.gas = assignGasFactual(String(c.content || ""), settings);
   }
-  return { flow: "factual", source: "factual fixed strategy", mathOn };
+  return { flow: "factual", source: "factual fixed strategy" };
 }
 
 /**
@@ -316,11 +389,13 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
   fs.mkdirSync(partsDir, { recursive: true });
   const signal = stop && stop.abort ? stop.abort.signal : undefined;
   const tokens = newTokenStats(); // 本文件的 token 消耗统计（按阶段）
+  const tokensByChunk = {}; // 按块归属的 token 消耗（生成/追问/重合度/抽样；浏览页按块展示）
   const multiTurn = settings.pipeline.multiTurn || {};
   const mergedMode = settings.pipeline.questionGen?.merged !== false;
-  // 生成调用 max_tokens 自动提升：估算输出（问题数 × ~140 tok + JSON 开销）不足时抬到需求值（≤8192）
+  // 生成调用 max_tokens 自动提升：估算输出（问题数 × ~140 tok + JSON 开销）不足时抬到需求值。
+  // 不设硬上限——推理型模型（思考计入 max_tokens）与用户显式配置的大值都应放行，由 API 侧按模型上限自行钳制
   const outTokensFor = (nQuestions) => Math.ceil(nQuestions * 140 + 500);
-  const callMaxTokens = (nQuestions) => Math.min(8192, Math.max(Number(qModel.maxTokens) || 2048, outTokensFor(nQuestions)));
+  const callMaxTokens = (nQuestions) => Math.max(Number(qModel.maxTokens) || 2048, outTokensFor(nQuestions));
   const ANGLE_CYCLE = { math: ["premise", "whatif", "deepen"], "non-math": ["premise", "deepen", "transfer"] };
   const multiTurnOn = multiTurn.enabled !== false;
   const appendToChunk = settings.taskConfig?.derivationContext?.appendToChunk !== false;
@@ -353,8 +428,7 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
   const { lang, tpl } = questionTemplateFor(settings);
 
   // 0. 读取上游分块（md-chunks 已完成剥离参考文献 / 切分 / 角色化 / GA 分配 / 前提回溯）
-  let chunks = chunkRows;
-  if (settings.chunkLimit > 0) chunks = chunks.slice(0, settings.chunkLimit);
+  const chunks = chunkRows;
   stats.chunks = chunks.length;
   const genCount = chunks.filter((c) => !c.skipGen && String(c.content || "").trim()).length;
   log(
@@ -385,8 +459,12 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
   const overlapEnabled = !!(settings.pipeline.qOverlap.enabled && overlapModel && overlapModel.endpoint);
   const overlapThreshold = Math.max(10, Math.min(100, Number(settings.pipeline.qOverlap.threshold) || 70));
   const allGas = [...new Set(chunks.filter((c) => !c.skipGen).flatMap((c) => (c.gas || []).map((g) => g.name)))];
+  const enabledGa = (settings.gaPairs || []).filter((g) => g.enabled !== false);
+  const gaModeOf = (g) => g.mode || defaultGaMode(g.name);
+  const alwaysGa = enabledGa.filter((g) => gaModeOf(g) === "always").map((g) => g.name);
+  const triggerGa = enabledGa.filter((g) => gaModeOf(g) === "trigger").map((g) => g.name);
   log(
-    `GA 分配（factual 教材流程：统一 GA [${(settings.pipeline.factualFlow?.gaNames || []).join("+")}]${flowInfo.mathOn ? " + 数学触发" : ""}）：${chunks
+    `GA 分配（factual 教材流程：每块必生成 [${alwaysGa.join("+")}] + 扫描命中才生成 [${triggerGa.join("+")}]）：${chunks
       .filter((c) => !c.skipGen)
       .map((c) => `${clip(c.summary || `块${c.index}`, 16)}[${(c.gas || []).map((g) => g.name).join("+") || "—"}]`)
       .join(", ") || "—"}${overlapEnabled ? `；重合度自查阈值 ${overlapThreshold}%` : "；重合度自查关闭"}`
@@ -396,14 +474,20 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
   let freshChunks = 0; // 本次实际调用 LLM 生成的块数
 
   /** 重合度自查：对一块的全部问题（跨 GA pair）让本地模型判断方向重合度 */
-  const runOverlapCheck = async (chunkQuestions, chunkNo) => {
+  const runOverlapCheck = async (chunkQuestions, chunkNo, chunkTok) => {
     if (!overlapEnabled || chunkQuestions.length < 2) return;
     const payload = chunkQuestions.map((q, i) => ({ index: i + 1, question: q.question, ga: q.gaPair || "general", track: q.track === "math" ? "math" : "non-math" }));
     try {
       const out = await chatCompletion(
         overlapModel,
         fillTemplate(OVERLAP_PROMPT, { questions: JSON.stringify(payload, null, 1), threshold: overlapThreshold }),
-        { timeoutMs: 300000, signal, tokens, stage: `重合度自查(块${chunkNo})` }
+        {
+          timeoutMs: 300000,
+          signal,
+          tokens,
+          stage: `重合度自查(块${chunkNo})`,
+          onUsage: (u, fr) => recordUsage(chunkTok, `重合度自查(块${chunkNo})`, u, fr),
+        }
       );
       const verdicts = extractJson(out);
       if (!Array.isArray(verdicts)) throw new Error("输出不是 JSON 数组");
@@ -464,8 +548,9 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
     const gas = (chunk.gas || []).length
       ? chunk.gas.map((g) => ({ ...g, track: g.track || trackOf(g.name) }))
       : [{ name: "general", prompt: "", fallback: true, track: "non-math" }];
-    const totalWant = Math.max(1, Math.ceil(body.length / genLength));
+    const totalWant = Math.max(1, Math.round(body.length / genLength)); // 余数四舍五入（每块至少 1 问）
     const chunkQuestions = [];
+    const chunkTok = newTokenStats(); // 本块归属的调用统计（生成/追问/重合度），写入 tokensByChunk 供浏览页按块展示
     let usedMerged = false; // 合并调用是否成功解析（成功则跳过逐 GA 回退）
 
     /** 证据绑定（共享）：模型证据验证 → 自动回定位 → 都失败返回 null（证据不足不生成） */
@@ -492,6 +577,8 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
       let mergedOk = false;
       let dropped = 0;
       let seq = 0;
+      let mergedUsage = null; // 成功那次调用的 usage（分摊到本调用产出的问题上）
+      const beforeMerged = chunkQuestions.length;
       for (let attempt = 1; attempt <= 2 && !mergedOk; attempt++) {
         try {
           const out = await chatCompletion({ ...qModel, maxTokens: callMaxTokens(totalWant) }, prompt, {
@@ -499,6 +586,10 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
             signal,
             tokens,
             stage: `问题生成(合并:${gaNames.join("+")})`,
+            onUsage: (u, fr) => {
+              mergedUsage = u;
+              recordUsage(chunkTok, `问题生成(合并:${gaNames.join("+")})`, u, fr);
+            },
           });
           const parsed = extractJson(out);
           if (Array.isArray(parsed)) {
@@ -511,7 +602,8 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
                   return false;
                 }
                 return true;
-              });
+              })
+              .slice(0, totalWant); // 模型超发时强制截断到配额（提示词严格配额 + 管道兜底）
             for (const it of genItems) {
               const pairDef = gas.find((g) => g.name.toLowerCase() === it.ga.toLowerCase()) || gas[0];
               const ev = bindEvidence(it);
@@ -548,7 +640,8 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
       }
       if (dropped) log(`  块 ${i + 1} 合并生成：证据不足丢弃 ${dropped} 问`);
       if (mergedOk) {
-        log(`  块 ${i + 1}/${chunks.length}（${chunk.role}）合并生成：${body.length} 字符 × ${gaNames.length} GA → ${chunkQuestions.length} 问（目标 ≥${totalWant}）`);
+        assignQuestionShares(mergedUsage, chunkQuestions.slice(beforeMerged));
+        log(`  块 ${i + 1}/${chunks.length}（${chunk.role}）合并生成：${body.length} 字符 × ${gaNames.length} GA → ${chunkQuestions.length} 问（配额 ${totalWant}）`);
       } else if (stop.stopped) {
         break;
       }
@@ -558,12 +651,23 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
       for (const pair of gas) {
         if (stop.stopped) break;
         // 逐 GA 目标以 totalWant 为总预算均摊（合计 ≈ totalWant，不再每 GA 独享整块密度）
-        const perPair = Math.max(1, Math.ceil(totalWant / gas.length));
+        const perPair = Math.max(1, Math.round(totalWant / gas.length));
         const prompt = buildQuestionPrompt({ tpl, lang, pair, content: body, want: perPair, contextPreamble: preamble, roleGuide });
         let genItems = null;
+        let pairUsage = null; // 成功那次调用的 usage（分摊到本 GA 调用产出的问题上）
+        const beforePair = chunkQuestions.length;
         for (let attempt = 1; attempt <= 2 && !genItems; attempt++) {
           try {
-            const out = await chatCompletion({ ...qModel, maxTokens: callMaxTokens(perPair) }, prompt, { timeoutMs: 600000, signal, tokens, stage: `问题生成(${pair.name})` });
+            const out = await chatCompletion({ ...qModel, maxTokens: callMaxTokens(perPair) }, prompt, {
+              timeoutMs: 600000,
+              signal,
+              tokens,
+              stage: `问题生成(${pair.name})`,
+              onUsage: (u, fr) => {
+                pairUsage = u;
+                recordUsage(chunkTok, `问题生成(${pair.name})`, u, fr);
+              },
+            });
             const parsed = extractJson(out);
             if (Array.isArray(parsed)) genItems = parseGenItems(parsed);
           } catch (e) {
@@ -575,9 +679,10 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
             else await sleep(3000);
           }
         }
+        assignQuestionShares(pairUsage, chunkQuestions.slice(beforePair));
         if (!genItems) chunkGenFailed = true;
         if (stop.stopped) break;
-        const got = genItems || [];
+        const got = (genItems || []).slice(0, perPair); // 模型超发时强制截断到配额
         let noEvidence = 0;
         let seq = 0;
         for (const it of got) {
@@ -602,7 +707,7 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
           });
         }
         if (noEvidence) log(`  块 ${i + 1} [${pair.name}] 证据不足丢弃 ${noEvidence} 问`);
-        log(`  块 ${i + 1}/${chunks.length} [${pair.name}]（${chunk.role}）：${body.length} 字符 → ${got.length - noEvidence}/${got.length} 问（目标 ≥${perPair}）${genItems ? "" : "（生成失败）"}`);
+        log(`  块 ${i + 1}/${chunks.length} [${pair.name}]（${chunk.role}）：${body.length} 字符 → ${got.length - noEvidence}/${got.length} 问（配额 ${perPair}）${genItems ? "" : "（生成失败）"}`);
       }
     }
 
@@ -652,11 +757,23 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
             const cycle = ANGLE_CYCLE[t.track] || ANGLE_CYCLE.math;
             return { index: j + 1, question: t.question, ga: t.gaPair, track: t.track, angle: cycle[(round - 1) % cycle.length] };
           });
+          let fuUsage = null; // 本轮调用的 usage（分摊到本轮产出的追问上）
+          const beforeFu = chunkQuestions.length;
           try {
             const fuOut = await chatCompletion(
               qModel,
               fillTemplate(FOLLOWUP_PROMPT, { questions: JSON.stringify(firstRound, null, 1) }),
-              { timeoutMs: 600000, signal, tokens, stage: `追问(${gaName})第${round}轮`, maxTokens: callMaxTokens(tips.length) }
+              {
+                timeoutMs: 600000,
+                signal,
+                tokens,
+                stage: `追问(${gaName})第${round}轮`,
+                maxTokens: callMaxTokens(tips.length),
+                onUsage: (u, fr) => {
+                  fuUsage = u;
+                  recordUsage(chunkTok, `追问(${gaName})第${round}轮`, u, fr);
+                },
+              }
             );
             const fuParsed = extractJson(fuOut);
             let fuSeq = 0;
@@ -696,14 +813,29 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
             if (!stop.stopped) log(`  块 ${i + 1} [${gaName}] 追问生成失败（保留首轮问题）：${e.message}`);
             break;
           }
+          assignQuestionShares(fuUsage, chunkQuestions.slice(beforeFu));
           // 下一轮 tips = 本轮新产生的追问
           tips = chunkQuestions.filter((q) => q.turn === round + 1 && q.gaPair === gaName && q.parentTemp && chainEligible(q));
         }
       }
     }
 
+    // 问题格式自查（规则式零 LLM）：命中"in the passage/文中/本章/图2.1"等来源指向即标记，
+    // 合并后统一按 excludedBy="format" 剔除（防止污染微调/benchmark 语料）
+    runFormatCheck(chunkQuestions);
+    const fmtBad = chunkQuestions.filter((q) => q.formatCheck && q.formatCheck.ok === false);
+    if (fmtBad.length) log(`  块 ${i + 1} 格式自查：${fmtBad.length} 问命中来源指向表述（${fmtBad[0].formatCheck.hits[0]} 等），将剔除`);
     // 本块问题生成完立即自查（本地模型，跨 GA pair 看方向重合）
-    await runOverlapCheck(chunkQuestions, i + 1);
+    await runOverlapCheck(chunkQuestions, i + 1, chunkTok);
+    if (chunkTok.calls > 0) {
+      tokensByChunk[chunk.index] = {
+        calls: chunkTok.calls,
+        promptTokens: chunkTok.promptTokens,
+        completionTokens: chunkTok.completionTokens,
+        totalTokens: chunkTok.totalTokens,
+        missingUsage: chunkTok.missingUsage,
+      };
+    }
     // 本块完成即落盘分块缓存（停止时不写：半块结果不得冒充已完成；
     // 本块有生成调用彻底失败时也不写：空/缺角色的缓存会让重跑永久跳过该块）
     if (partFile && !stop.stopped && !chunkGenFailed) {
@@ -714,8 +846,7 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
     items.push(...chunkQuestions);
   }
   if (!force) log(`分块生成汇总：本次新生成 ${freshChunks} 块，复用缓存 ${resumedChunks} 块（${path.basename(partsDir)}/，全部合并成功后自动清理）`);
-  let questions = items;
-  if (settings.questionLimit > 0) questions = questions.slice(0, settings.questionLimit);
+  const questions = items;
   stats.questions = questions.length;
   if (questions.length === 0) {
     if (stop.stopped) {
@@ -725,6 +856,49 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
     throw new Error("未生成任何问题（检查上游 -chunks.jsonl 与模型服务/ questionGenerationLength 设置）");
   }
   log(`共 ${questions.length} 个问题进入检查阶段`);
+
+  // 1.5 问题格式自查（LLM 轮次）：规则式自查（1 中已跑）只覆盖已知模式（in the passage 等），
+  // 本轮由 judge 按核心原则判定——问题能否脱离来源文本独立成立，兜底未来未知表达。
+  const fmtLlmWanted = settings.pipeline.formatCheck?.enabled !== false;
+  const fmtLlmModel = models[settings.pipeline.formatCheck?.modelKey || "judge"] || judgeModel;
+  if (fmtLlmWanted && fmtLlmModel && fmtLlmModel.endpoint) {
+    const fmtBatch = Math.max(2, Math.min(200, Number(settings.pipeline.formatCheck?.batchSize) || 16));
+    let checked = 0;
+    let flagged = 0;
+    for (const batch of batchesOf(questions, fmtBatch)) {
+      if (stop.stopped) break;
+      const payload = batch.map((q, i) => ({ index: i + 1, question: q.question, turn: q.turn === 2 ? 2 : 1 }));
+      try {
+        const out = await chatCompletion(
+          fmtLlmModel,
+          fillTemplate(FORMAT_CHECK_PROMPT, { questions: JSON.stringify(payload, null, 1) }),
+          { timeoutMs: 180000, signal, tokens, stage: "格式自查(LLM)" }
+        );
+        const verdicts = extractJson(out);
+        if (!Array.isArray(verdicts)) throw new Error("输出不是 JSON 数组");
+        batch.forEach((q, i) => {
+          const v = verdicts.find((x) => x && (x.index === i + 1 || x.question === q.question));
+          if (!v) {
+            q.formatLlm = null;
+            return;
+          }
+          const keep = v.keep !== false;
+          q.formatLlm = {
+            keep,
+            issue: String(v.issue || "").slice(0, 120),
+            reason: String(v.reason || "").slice(0, 200),
+          };
+          if (!keep) flagged++;
+        });
+        checked += batch.length;
+      } catch (e) {
+        if (!stop.stopped) log(`  格式自查(LLM)批次失败（保留全部问题）：${e.message}`);
+      }
+    }
+    log(`格式自查（LLM）：${checked} 问已查，${flagged} 问不能脱离来源文本独立成立（judge: ${fmtLlmModel.modelName}）`);
+  } else if (fmtLlmWanted) {
+    log("格式自查（LLM）跳过：judge 模型未配置接口地址（规则式格式自查仍生效）");
+  }
 
   // 2. Q 检查（judge 打分；评审失败不误杀）
   if (settings.pipeline.questionCheck.enabled && judgeModel && judgeModel.endpoint) {
@@ -752,11 +926,65 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
     }
   }
 
-  // 2.5 汇总剔除标记（重合度 + Q 检查；被剔除的问题保留在 q-all.jsonl 与浏览中标红）
+  // 2.4 跨块重合度自查（qOverlap 全局轮次）：全部块生成合并后，对所有问题统一再查一遍
+  // 跨块方向重合（块内轮次只看同块问题，挡不住不同块生成雷同问题）。分批调用本地模型。
+  const overlapGlobalOn = overlapEnabled && settings.pipeline.qOverlap.global !== false;
+  if (overlapGlobalOn && questions.length >= 2) {
+    const gBatchSize = Math.max(2, Math.min(200, Number(settings.pipeline.qOverlap.globalBatchSize) || 30));
+    let checked = 0;
+    let flagged = 0;
+    for (const batch of batchesOf(questions, gBatchSize)) {
+      if (stop.stopped) break;
+      const payload = batch.map((q, i) => ({ index: i + 1, question: q.question, ga: q.gaPair || "general", track: q.track === "math" ? "math" : "non-math", chunk: q.chunkIndex }));
+      try {
+        const out = await chatCompletion(
+          overlapModel,
+          fillTemplate(OVERLAP_GLOBAL_PROMPT, { questions: JSON.stringify(payload, null, 1), threshold: overlapThreshold }),
+          { timeoutMs: 300000, signal, tokens, stage: "重合度自查(跨块)" }
+        );
+        const verdicts = extractJson(out);
+        if (!Array.isArray(verdicts)) throw new Error("输出不是 JSON 数组");
+        batch.forEach((q, i) => {
+          const v = verdicts.find((x) => x && (x.index === i + 1 || x.question === q.question));
+          if (!v) {
+            q.qOverlapGlobal = null;
+            return;
+          }
+          const overlap = Math.max(0, Math.min(100, Number(v.overlap) || 0));
+          const dupEntry = Number.isInteger(v.dupOf) && v.dupOf >= 1 && v.dupOf <= batch.length ? batch[v.dupOf - 1] : null;
+          const crossChunk = dupEntry && dupEntry.chunkIndex !== q.chunkIndex;
+          const keep = !(v.keep === false && crossChunk) || overlap < overlapThreshold;
+          q.qOverlapGlobal = {
+            overlap,
+            dupOf: dupEntry && !keep ? dupEntry.tempId || dupEntry.id || null : null,
+            dupOfChunk: dupEntry && !keep ? dupEntry.chunkIndex : null,
+            keep,
+            reason: String(v.reason || "").slice(0, 200),
+          };
+          if (!keep) flagged++;
+        });
+        checked += batch.length;
+      } catch (e) {
+        if (!stop.stopped) log(`  跨块重合度批次失败（保留全部问题）：${e.message}`);
+      }
+    }
+    log(`跨块重合度自查：${checked} 问已查，${flagged} 个与他块问题方向重合过高（批 ${gBatchSize}）`);
+  }
+
+  // 2.5 汇总剔除标记（格式规则 > 格式LLM > 块内重合度 > 跨块重合度 > Q 检查；被剔除的问题保留在 q-all.jsonl 与浏览中标红）
   for (const q of questions) {
-    if (q.qOverlap && q.qOverlap.keep === false) {
+    if (q.formatCheck && q.formatCheck.ok === false) {
+      q.excluded = true;
+      q.excludedBy = "format";
+    } else if (q.formatLlm && q.formatLlm.keep === false) {
+      q.excluded = true;
+      q.excludedBy = "formatLlm";
+    } else if (q.qOverlap && q.qOverlap.keep === false) {
       q.excluded = true;
       q.excludedBy = "overlap";
+    } else if (q.qOverlapGlobal && q.qOverlapGlobal.keep === false) {
+      q.excluded = true;
+      q.excludedBy = "overlapGlobal";
     } else if (q.qCheck && q.qCheck.keep === false) {
       q.excluded = true;
       q.excludedBy = "qCheck";
@@ -781,7 +1009,7 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
   const kept = questions.filter((q) => !q.excluded);
   stats.kept = kept.length;
   stats.excluded = questions.length - kept.length;
-  log(`检查汇总：保留 ${kept.length}，剔除 ${questions.length - kept.length}（重合度 ${questions.filter((q) => q.excludedBy === "overlap").length}，Q 检查 ${questions.filter((q) => q.excludedBy === "qCheck").length}）`);
+  log(`检查汇总：保留 ${kept.length}，剔除 ${questions.length - kept.length}（格式 ${questions.filter((q) => q.excludedBy === "format").length}，格式LLM ${questions.filter((q) => q.excludedBy === "formatLlm").length}，重合度 ${questions.filter((q) => q.excludedBy === "overlap").length}，跨块重合 ${questions.filter((q) => q.excludedBy === "overlapGlobal").length}，Q 检查 ${questions.filter((q) => q.excludedBy === "qCheck").length}）`);
   {
     const byStage = Object.entries(tokens.byStage)
       .map(([k, v]) => `${k}: ${v.promptTokens}+${v.completionTokens}=${v.totalTokens}(${v.calls}次)`)
@@ -811,10 +1039,12 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
       if (stop.stopped) break;
       const localQs = keptByChunk.get(idx);
       const content = localQs[0].chunkContent;
+      const sTok = newTokenStats(); // 本块抽样调用的 usage，并入 tokensByChunk[idx]
+      const sUsage = (stage) => (u, fr) => recordUsage(sTok, stage, u, fr);
       try {
         // a) judge 对同一片段独立生成参考问题（通用角度，数量对齐本地问题数）
         const refPrompt = buildQuestionPrompt({ tpl, lang, pair: { name: "general", prompt: "", fallback: true }, content, want: localQs.length });
-        const refOut = await chatCompletion(sampleModel, refPrompt, { timeoutMs: 600000, signal, tokens, stage: `抽样参考(块${idx})` });
+        const refOut = await chatCompletion(sampleModel, refPrompt, { timeoutMs: 600000, signal, tokens, stage: `抽样参考(块${idx})`, onUsage: sUsage(`抽样参考(块${idx})`) });
         const refParsed = extractJson(refOut);
         const reference = Array.isArray(refParsed) ? refParsed.map((q) => String(q).trim()).filter(Boolean) : [];
         if (!reference.length) throw new Error("参考问题生成为空");
@@ -825,7 +1055,7 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
             local: JSON.stringify(localQs.map((q, i) => ({ index: i + 1, question: q.question })), null, 1),
             reference: JSON.stringify(reference.map((r, i) => ({ index: i + 1, question: r })), null, 1),
           }),
-          { timeoutMs: 300000, signal, tokens, stage: `抽样对比(块${idx})` }
+          { timeoutMs: 300000, signal, tokens, stage: `抽样对比(块${idx})`, onUsage: sUsage(`抽样对比(块${idx})`) }
         );
         const verdicts = extractJson(cmpOut);
         if (!Array.isArray(verdicts)) throw new Error("对比输出不是 JSON 数组");
@@ -855,6 +1085,9 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
         perChunk.push({ chunkIndex: idx, chunkName: localQs[0].chunkName, localCount: localQs.length, error: e.message });
         log(`  块 ${idx} 抽样对比失败：${e.message}`);
       }
+      if (sTok.calls > 0) {
+        tokensByChunk[idx] = mergeTokenStats(tokensByChunk[idx] || { calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, missingUsage: 0 }, sTok);
+      }
     }
     const scoredAll = kept.filter((q) => q.sampleCheck && q.sampleCheck.score > 0);
     sampleSummary = {
@@ -882,7 +1115,7 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
   }
   const keptRows = rows.filter((r) => !r.excluded);
   const fullStats = buildStats({ questions: rows, gaPairNames: allGas, sampleSummary });
-  fullStats.tokens = { ...tokens, byStage: { ...tokens.byStage } };
+  fullStats.tokens = { ...tokens, byStage: { ...tokens.byStage }, byChunk: tokensByChunk };
   const writeJsonl = (file, list) => fs.writeFileSync(file, list.map((r) => JSON.stringify(r)).join("\n") + (list.length ? "\n" : ""), "utf8");
   writeJsonl(paths.qAll, rows); // 全部（含剔除，浏览/审阅用）
   writeJsonl(paths.q, keptRows); // q-a 契约：仅保留的问题
@@ -930,7 +1163,7 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
         },
         promptMd5: md5(tpl),
         taskConfig: settings.taskConfig,
-        tokens,
+        tokens: fullStats.tokens,
         docProfile: profile,
         logicTree: upstreamLogicTree,
         gaLibrary: upstreamGaLibrary || (settings.gaPairs || []).map((p) => ({ name: p.name, prompt: p.prompt || "", enabled: p.enabled !== false })),
@@ -998,6 +1231,10 @@ module.exports = {
   parseGenItems,
   toQuestionRow,
   buildStats,
+  assignQuestionShares,
+  mergeTokenStats,
+  runFormatCheck,
+  formatCheckQuestion,
   seededShuffle,
   partFileName,
   writePartRows,

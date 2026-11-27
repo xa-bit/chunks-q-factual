@@ -26,14 +26,13 @@ function parseArgs(argv) {
 async function main() {
   const { files, opt } = parseArgs(process.argv.slice(2));
   if (!files.length || !opt.out) {
-    console.log("用法: node scripts/run-files.js <-chunks.jsonl...> --out <输出目录> [--force] [--limit N]   # --limit 仅读前 N 块");
+    console.log("用法: node scripts/run-files.js <-chunks.jsonl...> --out <输出目录> [--force]");
     process.exit(1);
   }
   const state = loadState();
   if (opt.force) {
     state.settings.force = true;
   }
-  if (opt.limit > 0) state.settings.chunkLimit = opt.limit;
 
   const entries = scanFiles(files, opt.out); // 统一 <输出目录>/<stem>-q/ 约定（与 Web 扫描一致）
   let ok = 0;

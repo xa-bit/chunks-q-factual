@@ -21,7 +21,7 @@ const { execFile } = require("child_process");
 const { processDocument, loadQuestionRows } = require("./pipeline");
 const { scanRoot, scanFiles, outputPaths } = require("./scanner");
 const { buildAiVerifyPrompt } = require("./aiprompt");
-const { loadChunksFile, groupQuestionsByChunk, writeReviewFile, loadPartsQuestions } = require("./review");
+const { loadChunksFile, groupQuestionsByChunk, loadPartsQuestions } = require("./review");
 const { loadState, saveState, DEFAULT_GA_PAIRS, MODEL_PROVIDERS, DEFAULT_SETTINGS } = require("./state");
 const { testModel, listModels } = require("./llm");
 
@@ -140,10 +140,10 @@ function flowDescription(settings) {
   const sc = settings.pipeline.sampleCheck || {};
   return [
     `① 输入：次级扫描文件夹中成对的 <stem>-chunks.md + <stem>-chunks.jsonl（本工具不切分）；产物默认落盘在 chunks 所在文件夹`,
-    `② GA 分配：factual 教材流程——所有块统一非数学 GA [${(settings.pipeline.factualFlow?.gaNames || []).join(", ")}] + 数学触发（mathTrack: ${settings.pipeline.mathTrack?.enabled !== false ? "开" : "关"}）；gaPairs 可覆盖指令/停用`,
-    `③ 问题生成：逐块 × 该块 GA；每 ${t.questionGenerationLength} 字符 1 问各 GA 均分；每问绑定 evidence（验证→回定位→丢弃）`,
+    `② GA 分配：factual 教材流程——每块必生成 [${(settings.gaPairs || []).filter((g) => g.enabled !== false && (g.mode || "always") === "always").map((g) => g.name).join(", ")}] + 扫描命中才生成 [${(settings.gaPairs || []).filter((g) => g.enabled !== false && (g.mode || "trigger") === "trigger").map((g) => g.name).join(", ")}]（逐 GA 分配方式在设置页 GA 定义库）`,
+    `③ 问题生成：逐块 × 该块 GA；每 ${t.questionGenerationLength} 字符 1 问各 GA 均分；每问绑定 evidence（验证→回定位→丢弃）；格式自查：规则（来源指向表述）${settings.pipeline.formatCheck?.enabled !== false ? "+ LLM（能否脱离来源文本独立成立）" : "（LLM 轮已关）"}`,
     `④ 前提附录：appendToChunk ${d.appendToChunk !== false ? "开" : "关"}（前提包随 chunks.jsonl 到达，附加进 chunkContent 供 q-a 自含上下文）`,
-    `⑤ 重合度自查：${on(qo.enabled)}（阈值 ${qo.threshold}%；跨轨去重保数学轨）`,
+    `⑤ 重合度自查：${on(qo.enabled)}（阈值 ${qo.threshold}%；逐块 + 合并后跨块一轮${qo.global === false ? "（跨块轮已关）" : `，批 ${qo.globalBatchSize} 问/次`}；跨轨去重保数学轨）`,
     `⑥ Q 检查：${on(qc.enabled)}（judge 打分阈值 ${qc.threshold}，批 ${qc.batchSize}）`,
     `⑦ 抽样对比：${on(sc.enabled)}（judge 抽 ${sc.sampleChunks} 块生成参考问题对比，只记录不剔除）`,
     `⑧ 产物（与 -chunks.jsonl 同目录）：-q.jsonl（q-a 契约）/ -q-all / -q-stats / -q-review.md / -q-prompts-preview.md / -q-refs（转发）/ -q-meta`,
@@ -224,6 +224,39 @@ async function handleApi(req, res, pathname, body) {
       entries,
     };
     return sendJson(res, 200, summary);
+  }
+
+  // 问题数量预览：直接扫描输入文件，按「每 N 字符 1 问」的当前设置给出每块将生成的问题数
+  //（单角度口径：四舍五入、每块至少 1 问；skipGen 块跳过）
+  if (pathname === "/api/quota-preview") {
+    const inputPath = String(body.inputPath || "").trim();
+    if (!inputPath || !fs.existsSync(inputPath)) return sendJson(res, 400, { error: "分块文件不存在: " + inputPath });
+    if (!/-chunks\.jsonl$/i.test(path.basename(inputPath))) return sendJson(res, 400, { error: "输入必须是 -chunks.jsonl" });
+    const n = Math.max(200, Number(state.settings.taskConfig?.questionGenerationLength) || 2000);
+    const rows = loadChunksFile(inputPath);
+    if (!rows) return sendJson(res, 400, { error: "无法读取分块文件（需先运行 md-chunks）" });
+    const chunks = rows.map((c) => {
+      const len = String(c.content || "").trim().length;
+      const skipGen = !!c.skipGen;
+      return {
+        index: c.index,
+        summary: String(c.summary || `块${c.index}`).slice(0, 40),
+        charLen: len,
+        skipGen,
+        quota: skipGen ? 0 : Math.max(1, Math.round(len / n)),
+      };
+    });
+    const gen = chunks.filter((c) => !c.skipGen);
+    const { chunksStem } = require("./scanner");
+    return sendJson(res, 200, {
+      ok: true,
+      stem: chunksStem(inputPath),
+      n,
+      chunkCount: chunks.length,
+      generatingChunks: gen.length,
+      totalQuestions: gen.reduce((t, c) => t + c.quota, 0),
+      chunks,
+    });
   }
 
   if (pathname === "/api/process") {
@@ -338,7 +371,7 @@ async function handleApi(req, res, pathname, body) {
     if (inputPath && fs.existsSync(inputPath)) {
       const { chunksStem } = require("./scanner");
       const stem = chunksStem(inputPath);
-      const dir = outDir || path.dirname(inputPath);
+      const dir = outDir || path.join(path.dirname(inputPath), stem + "-q");
       fs.mkdirSync(dir, { recursive: true });
       file = path.join(dir, stem + "-q-aiprompt.md");
       fs.writeFileSync(file, prompt, "utf8");
@@ -391,14 +424,13 @@ async function handleApi(req, res, pathname, body) {
     let outDir = String(body.outDir || "").trim();
     const stem = chunksStem(inputPath);
     if (!outDir) {
-      outDir = path.dirname(inputPath);
+      outDir = path.join(path.dirname(inputPath), stem + "-q");
     }
     try {
       const pipeline = require("./pipeline");
       const { stem: fileStem, chunkRows, profile } = pipeline.loadChunksInput(inputPath, () => {});
       const previewStem = path.basename(outDir) === stem + "-q" ? stem : fileStem;
-      let chunks = chunkRows;
-      if (settings.chunkLimit > 0) chunks = chunks.slice(0, settings.chunkLimit);
+      const chunks = chunkRows;
       const flowInfo = pipeline.assignChunkGas(chunks, settings);
       const preview = buildPromptPreview({ stem: previewStem, chunks, settings, profile, flowInfo });
       fs.mkdirSync(outDir, { recursive: true });
@@ -435,8 +467,8 @@ async function handleApi(req, res, pathname, body) {
     const { chunksStem } = require("./scanner");
     let outDir = String(body.outDir || "").trim();
     if (!outDir) {
-      // factual 专版约定：产物与 -chunks.jsonl 同目录（次级扫描的默认输出目录）
-      outDir = path.dirname(inputPath);
+      // 约定：产物在 -chunks.jsonl 同目录的 <stem>-q/ 子文件夹
+      outDir = path.join(path.dirname(inputPath), chunksStem(inputPath) + "-q");
     }
     // 产物 stem 与 /api/process 一致：outDir 符合 <stem>-q/ 约定时取目录名
     const dirStem = /^([\w.-]+)-q$/.exec(path.basename(outDir));
@@ -479,7 +511,11 @@ async function handleApi(req, res, pathname, body) {
       excludedBy: r.excludedBy || null,
       qCheck: r.qCheck || null,
       qOverlap: r.qOverlap || null,
+      qOverlapGlobal: r.qOverlapGlobal || null,
+      formatCheck: r.formatCheck || null,
+      formatLlm: r.formatLlm || null,
       sampleCheck: r.sampleCheck || null,
+      tokens: r.tokens || null, // 生成该问的调用 usage 分摊（旧产物无此字段为 null）
       evidence: r.evidence || null,
       fromParts: true,
     });
@@ -511,8 +547,29 @@ async function handleApi(req, res, pathname, body) {
       };
       stats.excluded = questions.filter((q) => q.excluded).length;
     }
-    writeReviewFile(paths, { stem, inputPath, chunks, questions, gaPairs, stats });
-
+    // tokens 汇总：总量取 -q-stats.json（含 byChunk 按块归属）；无统计文件时按问分摊值回退推算
+    const tokenTotal =
+      stats && stats.tokens
+        ? {
+            calls: stats.tokens.calls,
+            promptTokens: stats.tokens.promptTokens,
+            completionTokens: stats.tokens.completionTokens,
+            totalTokens: stats.tokens.totalTokens,
+            missingUsage: stats.tokens.missingUsage || 0,
+          }
+        : null;
+    const tokByChunk = (stats && stats.tokens && stats.tokens.byChunk) || {};
+    const sumQuestionTokens = (rows) => {
+      let p = 0, c = 0, t = 0, n = 0;
+      for (const r of rows || []) {
+        if (!r.tokens) continue;
+        p += r.tokens.promptTokens || 0;
+        c += r.tokens.completionTokens || 0;
+        t += r.tokens.totalTokens || 0;
+        n++;
+      }
+      return n ? { calls: null, promptTokens: p, completionTokens: c, totalTokens: t, fromQuestions: true } : null;
+    };
     return sendJson(res, 200, {
       ok: true,
       stem,
@@ -520,10 +577,11 @@ async function handleApi(req, res, pathname, body) {
       chunksFrom: "upstream",
       profile,
       logicTree: null, // 思路树来自上游 md-chunks 的 -chunks-meta.json（见 logicTreePath）
-      reviewPath: paths.review,
+      reviewPath: fs.existsSync(paths.review) ? paths.review : null,
       totalQuestions: questions.length,
       keptQuestions: questions.filter((q) => !q.excluded).length,
       questionsFrom,
+      tokens: tokenTotal, // 全文献 tokens 消耗（null=旧产物未记录）
       parts: { dir: partsDir, chunkCount: parts.chunkCount, rowCount: parts.rowCount },
       gaPairs,
       stats,
@@ -537,6 +595,7 @@ async function handleApi(req, res, pathname, body) {
         skipGen: !!c.skipGen,
         premise: c.premise || null,
         premiseRefs: c.premiseRefs || [],
+        tokens: tokByChunk[c.index] || sumQuestionTokens([...(byChunk.get(c.index) || []), ...(partsByChunk.get(c.index) || [])]),
         questions: [
           ...(byChunk.get(c.index) || []),
           ...(partsByChunk.get(c.index) || []).map(toBrowseQuestion),

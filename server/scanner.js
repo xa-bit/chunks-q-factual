@@ -51,7 +51,8 @@ function scanRoot(root) {
       const mdName = stem + CHUNKS_MD_SUFFIX;
       if (!names.some((e) => e.isFile() && e.name === mdName)) continue; // 必须成对存在
       const inputPath = path.join(dir, j.name);
-      const qPath = path.join(dir, stem + Q_SUFFIX);
+      const outDir = path.join(dir, stem + "-q"); // 产物保存在 chunks 文件夹下的 <stem>-q/ 子文件夹
+      const qPath = path.join(outDir, stem + Q_SUFFIX);
       entries.push({
         dir,
         relDir: path.relative(root, dir) || ".",
@@ -60,7 +61,7 @@ function scanRoot(root) {
         stem,
         pdfPath: "",
         inputPath,
-        outDir: dir, // 产物默认保存在 chunks 文件所在文件夹
+        outDir,
         qPath,
         status: fs.existsSync(qPath) ? "done" : "ready",
       });
@@ -77,13 +78,13 @@ function scanRoot(root) {
   return entries;
 }
 
-/** 文件模式：显式给出若干 -chunks.jsonl 路径；输出目录默认为各自所在文件夹 */
+/** 文件模式：显式给出若干 -chunks.jsonl 路径；输出目录默认为各自所在文件夹下的 <stem>-q/ 子文件夹 */
 function scanFiles(files, outputDir) {
   const entries = [];
   for (const inputPath of files) {
     const stem = chunksStem(inputPath);
-    // 默认输出 = jsonl 所在文件夹（需求约定）；显式给定 outputDir 时才覆盖
-    const outDir = outputDir ? outputDir : path.dirname(inputPath);
+    // 默认输出 = jsonl 所在文件夹下的 <stem>-q/ 子文件夹；显式给定 outputDir 时才覆盖
+    const outDir = outputDir ? outputDir : path.join(path.dirname(inputPath), stem + "-q");
     const qPath = path.join(outDir, stem + Q_SUFFIX);
     const badInput = !isUpstreamChunksFile(inputPath);
     const chunksMd = path.join(path.dirname(inputPath), stem + CHUNKS_MD_SUFFIX);

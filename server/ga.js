@@ -9,17 +9,17 @@
 
 /** 非数学轨道（按 chunk 角色固定分配） */
 const NON_MATH_GA_DEFS = [
-  { name: "fact", track: "non-math", prompt: "Facts & definitions: facts, numbers, units, definitions, and terminology explicitly stated in the text." },
+  { name: "fact", track: "non-math", prompt: "Definition: Facts and definitions explicitly stated in the text — concrete facts, numbers, units, named definitions, and terminology.\n\nAsk about:\n- Specific facts, values, numbers, and units stated in the passage.\n- Definitions of terms and concepts as given in the text.\n- Named entities, classifications, and terminology.\n- Direct statements about what something is or what values it takes." },
   { name: "gap", track: "non-math", prompt: "Background & gap: research background, prior work, gaps, motivation, objectives, and hypotheses." },
   { name: "method", track: "non-math", prompt: "Methods & procedures: data, experimental design, steps, metrics, and validation." },
-  { name: "relation", track: "non-math", prompt: "Results & relations: trends, distributions, variable relationships, comparisons, anomalies, and sensitivity." },
-  { name: "synthesize", track: "non-math", prompt: "Synthesis & significance: aims, contributions, conclusions, implications, applications, and future work." },
+  { name: "relation", track: "non-math", prompt: "Definition: Relationships, causal mechanisms, and process chains described in the text — how variables relate, why phenomena occur, and how processes unfold.\n\nAsk about:\n- Relationships between variables, quantities, or concepts.\n- Causal mechanisms: why something happens, what drives what.\n- Process chains: the sequence of steps in a phenomenon.\n- Comparisons, trends, distributions, and contrasts described in the text.\n- Explanations of observed patterns given by the author." },
+  { name: "synthesize", track: "non-math", prompt: "Definition: Synthesis and significance — the overall conceptual structure, summary, implications, and applications presented in the text.\n\nAsk about:\n- How the concepts in the passage fit together into a coherent system.\n- The overall takeaway or main point of a section.\n- Implications, applications, or significance of the concepts.\n- How a concept connects to broader knowledge or to other concepts in the passage.\n- Summaries that require integrating multiple parts of the text." },
   { name: "critique", track: "non-math", prompt: "Mechanism & critique: causal mechanisms, explanations, comparison with literature, strengths and weaknesses, and limitations." },
 ];
 
 /** 数学轨道（全文扫描触发，不绑定章节；相互严格正交） */
 const MATH_GA_DEFS = [
-  { name: "formula", track: "math", prompt: "Formula structure: what each equation states, symbol definitions, dimensional consistency, applicability, and mathematical properties. Ask what a formula IS, not how it is derived." },
+  { name: "formula", track: "math", prompt: "Definition: Formula structure, underlying assumptions, and applicability conditions — what each equation states, which assumptions it relies on, and in which parameter ranges or regimes it holds or breaks.\n\nAsk about:\n- What each equation states and what each symbol means.\n- Dimensional consistency of the formula.\n- Which assumptions the formula relies on (e.g., Boussinesq approximation, geostrophic balance, steady state, linearization).\n- The formal validity window: parameter ranges, physical regimes, and failure conditions under which the formula holds or breaks down.\n- When the formula reduces to a limiting form or requires correction.\n- Which known relation, theorem, or earlier result the formula is derived from, and why that substitution is valid under the stated assumptions." },
   { name: "derive", track: "math", prompt: "Derivation provenance & theorem selection: which known relation, theorem, parameterization, or earlier result each step relies on, under which assumptions it is substituted, and when that substitution is valid. Ask WHICH existing result is used and why it applies — not how to do the algebra." },
   { name: "limit", track: "math", prompt: "Regime & scaling behavior: in which parameter regime the relation takes its limiting form (e.g., geostrophic limit, low Rossby number), what scaling law emerges, and how constants are determined — a physics judgment about regimes, not a mathematical trick." },
   { name: "assumption", track: "math", prompt: "Formal applicability conditions: the concrete parameter ranges, failure regimes, and validity windows under which a relation or derivation holds or breaks. Ask for the FORMAL conditions, not a generic list of assumptions." },
@@ -132,19 +132,66 @@ function resolveGasList(names, settings) {
   return defs;
 }
 
-/** factual 流程的默认统一 GA（非数学轨道；可在 settings.pipeline.factualFlow.gaNames 覆盖） */
-const FACTUAL_DEFAULT_GAS = ["fact", "relation"];
+/**
+ * factual 专版默认 GA 启用/分配表：3 个事实类 GA（fact/relation/synthesize）每块必生成，
+ * formula 扫描命中才生成；其余 7 个默认停用（可在设置页 GA 定义库中启用并逐 GA 设置分配方式）。
+ */
+const FACTUAL_GA_PRESETS = {
+  fact:       { enabled: true,  mode: "always" },
+  relation:   { enabled: true,  mode: "always" },
+  synthesize: { enabled: true,  mode: "always" },
+  formula:    { enabled: true,  mode: "trigger" },
+  derive:     { enabled: false, mode: "trigger" },
+  limit:      { enabled: false, mode: "trigger" },
+  assumption: { enabled: false, mode: "trigger" },
+  definition: { enabled: false, mode: "trigger" },
+  gap:        { enabled: false, mode: "always" },
+  method:     { enabled: false, mode: "always" },
+  critique:   { enabled: false, mode: "always" },
+};
+
+/** GA 默认分配方式：数学轨 trigger（扫描命中才生成），其余 always（每块必生成） */
+function defaultGaMode(name) {
+  return FACTUAL_GA_PRESETS[name]?.mode || (MATH_GA_NAMES.has(String(name)) ? "trigger" : "always");
+}
+
+/** GA 默认是否启用 */
+function defaultGaEnabled(name) {
+  return FACTUAL_GA_PRESETS[name]?.enabled !== false;
+}
+
+/** factual 专版默认"每块必生成"的 GA（fact/relation/synthesize） */
+const FACTUAL_DEFAULT_GAS = ["fact", "relation", "synthesize"];
+
+/** 默认 gaPairs 表（state.js 的 DEFAULT_GA_PRESET_PAIRS 同源）：启用/分配方式按 FACTUAL_GA_PRESETS */
+const DEFAULT_GA_PRESET_PAIRS = BUILTIN_GA_DEFS.map((p) => ({
+  name: p.name,
+  prompt: p.prompt,
+  enabled: defaultGaEnabled(p.name),
+  mode: defaultGaMode(p.name),
+}));
 
 /**
- * factual 流程的块级 GA 分配：所有块使用同一套非数学 GA（settings.pipeline.factualFlow.gaNames，
- * 缺省 fact+relation），数学轨道仍按内容触发（可经 mathTrack 关闭）——与角色无关。
+ * factual 流程的块级 GA 分配（逐 GA 分配方式模式）：
+ * 遍历启用的 gaPairs——mode=always 的每块必分配；mode=trigger 的仅在内容扫描命中时分配。
+ * 数学/非数学不再硬编码区分，统一由每个 GA 的分配方式决定。
  */
-function assignGasFactual(content, settings, opts = {}) {
-  const mathOn = opts.mathTrack !== false;
-  let names = (opts.gaNames || settings?.pipeline?.factualFlow?.gaNames || FACTUAL_DEFAULT_GAS).map((n) => String(n).trim()).filter(Boolean);
-  names = names.length ? names : FACTUAL_DEFAULT_GAS;
-  const mathNames = mathOn ? detectMathGas(content) : [];
-  return resolveGasList([...names, ...mathNames], settings);
+function assignGasFactual(content, settings) {
+  const text = String(content || "");
+  const hits = new Set(detectMathGas(text)); // 供 mode=trigger 的 GA 判定是否命中
+  const pairs = (Array.isArray(settings?.gaPairs) && settings.gaPairs.length ? settings.gaPairs : DEFAULT_GA_PRESET_PAIRS)
+    .filter((p) => p && String(p.name || "").trim() && p.enabled !== false);
+  const out = [];
+  const seen = new Set();
+  for (const p of pairs) {
+    const mode = p.mode === "trigger" || p.mode === "always" ? p.mode : defaultGaMode(p.name);
+    if (mode === "trigger" && !hits.has(p.name)) continue;
+    const def = resolveGaDef(p.name, settings);
+    if (!def || seen.has(def.name)) continue;
+    seen.add(def.name);
+    out.push(def);
+  }
+  return out;
 }
 
 module.exports = {
@@ -164,4 +211,7 @@ module.exports = {
   resolveGaDef,
   resolveGasList,
   assignGasFactual,
+  defaultGaMode,
+  defaultGaEnabled,
+  DEFAULT_GA_PRESET_PAIRS,
 };

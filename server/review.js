@@ -78,6 +78,12 @@ function overlapChip(q) {
   if (!o) return "";
   return ` · overlap ${o.overlap}%${o.keep === false ? " ✗" : ""}${o.reason ? ` (${o.reason})` : ""}`;
 }
+/** 跨块重合度 chip（全局轮次，dupOfChunk 给出雷同问题来源块） */
+function overlapGlobalChip(q) {
+  const o = q && q.qOverlapGlobal;
+  if (!o) return "";
+  return ` · cross-chunk overlap ${o.overlap}%${o.keep === false ? " ✗" : ""}${o.dupOfChunk != null ? ` (dup of chunk ${o.dupOfChunk})` : ""}${o.reason ? ` (${o.reason})` : ""}`;
+}
 
 function sampleChip(q) {
   const s = q && q.sampleCheck;
@@ -91,7 +97,7 @@ function statsMarkdown(stats) {
   const lines = [];
   lines.push(`## Statistics`);
   lines.push("");
-  lines.push(`- ${stats.generated} questions generated → ${stats.kept} kept (${stats.excluded} excluded: ${stats.excludedByOverlap} by overlap, ${stats.excludedByQCheck} by Q-check)`);
+  lines.push(`- ${stats.generated} questions generated → ${stats.kept} kept (${stats.excluded} excluded: ${stats.excludedByFormat || 0} by format (rule), ${stats.excludedByFormatLlm || 0} by format (LLM), ${stats.excludedByOverlap} by overlap, ${stats.excludedByOverlapGlobal || 0} by cross-chunk overlap, ${stats.excludedByQCheck} by Q-check)`);
   if (stats.overlapChecked) lines.push(`- Overlap self-check: ${stats.overlapChecked} questions checked, ${stats.overlapFlagged} flagged as overly overlapping`);
   const sc = stats.sampleCheck;
   if (sc && sc.perChunk && sc.perChunk.length) {
@@ -195,7 +201,7 @@ function reviewMarkdown({ stem, inputPath, chunks, questions, gaPairs, stats }) 
       const mark = q.excluded ? "❌ " : "";
       const ga = q.gaPair || "general";
       lines.push(`${i + 1}. ${mark}**[GA: ${ga}]** ${q.question}`);
-      lines.push(`   - chunk: Chunk ${q.chunkIndex ?? c.index} · Q-check: ${qcheckChip(q)}${overlapChip(q)}${sampleChip(q)}${q.excluded ? ` · excluded (${q.excludedBy === "overlap" ? "overlap" : q.excludedBy === "orphan" ? "orphan follow-up" : "Q-check"})` : ""}`);
+      lines.push(`   - chunk: Chunk ${q.chunkIndex ?? c.index} · Q-check: ${qcheckChip(q)}${overlapChip(q)}${overlapGlobalChip(q)}${sampleChip(q)}${q.formatCheck && q.formatCheck.ok === false ? ` · format: ✗ ${(q.formatCheck.hits || []).join("; ")}` : ""}${q.formatLlm && q.formatLlm.keep === false ? ` · formatLLM: ✗ ${q.formatLlm.issue || ""}${q.formatLlm.reason ? ` (${q.formatLlm.reason})` : ""}` : ""}${q.excluded ? ` · excluded (${q.excludedBy === "format" ? "format (rule)" : q.excludedBy === "formatLlm" ? "format (LLM)" : q.excludedBy === "overlap" ? "overlap" : q.excludedBy === "overlapGlobal" ? "cross-chunk overlap" : q.excludedBy === "orphan" ? "orphan follow-up" : "Q-check"})` : ""}`);
     });
     lines.push("");
   }

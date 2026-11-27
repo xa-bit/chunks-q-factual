@@ -7,7 +7,7 @@
 const fs = require("fs");
 const path = require("path");
 const { QUESTION_PROMPT_EN, QUESTION_PROMPT_ZH } = require("./prompts");
-const { BUILTIN_GA_DEFS } = require("./ga");
+const { BUILTIN_GA_DEFS, defaultGaEnabled, defaultGaMode, FACTUAL_DEFAULT_GAS } = require("./ga");
 
 const STATE_PATH = path.join(__dirname, "state.json");
 
@@ -16,7 +16,12 @@ const STATE_PATH = path.join(__dirname, "state.json");
  * 角色 + 数学触发）；gaPairs 配置是覆盖层（改指令/停用），未列出的名称回退内置定义，
  * 同时供 AI 对比验证提示词展示。
  */
-const DEFAULT_GA_PAIRS = BUILTIN_GA_DEFS.map((p) => ({ name: p.name, prompt: p.prompt, enabled: true }));
+const DEFAULT_GA_PAIRS = BUILTIN_GA_DEFS.map((p) => ({
+  name: p.name,
+  prompt: p.prompt,
+  enabled: defaultGaEnabled(p.name),
+  mode: defaultGaMode(p.name),
+}));
 
 /**
  * 模型供应商注册表（与 md-q/md-chunks 一致）：primary 管问题生成 + 重合度自查，
@@ -41,8 +46,6 @@ const DEFAULT_SETTINGS = {
   filesInput: "", // 文件模式：-chunks.jsonl 路径（每行一个）
   intervalSec: 3, // 逐文件间隔
   force: false, // 覆盖已存在的 -q.jsonl
-  chunkLimit: 0, // 仅读取前 N 块（0=全部；测试用）
-  questionLimit: 0, // 每个文件最多保留 N 个问题（0=全部；测试用）
   taskConfig: {
     questionGenerationLength: 2000, // 每 N 字符生成 1 个问题
     // 前提附录（前提包在 md-chunks 切分侧构建，随 chunks.jsonl 的 premise 字段到达；
@@ -79,11 +82,11 @@ const DEFAULT_SETTINGS = {
     // 解析失败自动回退逐 GA）；false：每块 × 每 GA 独立调用（质量优先）
     // factual 专版固定策略：所有块使用同一套提示词。
     // factualFlow.gaNames = 统一非数学 GA 集（数学轨道仍按每块内容触发，可整体关闭）
-    factualFlow: { gaNames: ["fact", "relation"] },
+    factualFlow: { gaNames: FACTUAL_DEFAULT_GAS },
     questionCheck: { enabled: true, modelKey: "judge", threshold: 4, batchSize: 8 },
-    qOverlap: { enabled: true, modelKey: "primary", threshold: 70 }, // 重合度自查（本地模型，%阈值）
+    formatCheck: { enabled: true, modelKey: "judge", batchSize: 16 }, // 问题格式自查（LLM）：判问题能否脱离来源文本独立成立（规则式自查恒在，零 LLM）
+    qOverlap: { enabled: true, modelKey: "primary", threshold: 70, global: true, globalBatchSize: 30 }, // 重合度自查（本地模型，%阈值）；global：全部块合并后再统一跨块查一遍
     sampleCheck: { enabled: true, modelKey: "judge", sampleChunks: 5 }, // 抽样对比检查（厂商模型）
-    mathTrack: { enabled: true }, // 数学轨道：每块扫描数学触发条件，命中即加入对应数学 GA（分配在本工具完成）
     multiTurn: { enabled: true, nonMath: true, series: true, maxRounds: 1 },
     // series：证据相同的多个问题合并为一条追问系列（formula→derive→assumption 深入顺序）；
     // maxRounds：非系列成链问题的追问轮数上限（1=一问一追，2=再对追问追问一次）
@@ -120,7 +123,8 @@ function sanitizeGaPairs(list) {
     if (!item || typeof item !== "object") continue;
     const name = String(item.name || "").trim();
     if (!name) continue;
-    out.push({ name, prompt: String(item.prompt || "").trim(), enabled: item.enabled !== false });
+    const mode = item.mode === "trigger" || item.mode === "always" ? item.mode : defaultGaMode(name);
+  out.push({ name, prompt: String(item.prompt || "").trim(), enabled: item.enabled !== false, mode });
   }
   return out;
 }

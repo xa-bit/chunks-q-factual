@@ -60,11 +60,13 @@
 
       <div class="download-bar">
         <button id="process-btn" class="primary" disabled>开始处理</button>
+        <button id="quota-preview-btn" class="secondary" disabled>问题数量预览</button>
         <button id="stop-btn" class="secondary hidden">停止</button>
         <label class="checkbox-field"><input type="checkbox" id="force" /> 覆盖已存在文件（含分块缓存；不勾选时自动跳过已处理完的块，断点续跑）</label>
         <span id="process-summary" class="summary"></span>
       </div>
       <ul id="task-list" class="download-list"></ul>
+      <div id="quota-preview" class="hidden"></div>
     </section>
 
     <!-- 浏览分块与问题 -->
@@ -78,10 +80,6 @@
             <input type="text" id="browse-md" placeholder="/mnt/d/try/xxx/xxx-chunks/xxx-chunks.jsonl" style="width: 420px" />
             <button id="browse-pick-btn" class="secondary" type="button">选择文件…</button>
           </div>
-        </label>
-        <label class="field">
-          <span>输出目录（留空 = 分块文件同级 &lt;stem&gt;-q/）</span>
-          <input type="text" id="browse-outdir" placeholder="/mnt/d/try" style="width: 300px" />
         </label>
       </div>
       <div class="download-bar">
@@ -146,20 +144,12 @@
           <input type="text" value="factual（固定：所有块同一套提示词）" disabled style="width: 240px" />
         </label>
         <label class="field">
-          <span>factual 流程统一 GA（逗号分隔非数学 GA；数学轨道另按内容触发）</span>
-          <input type="text" id="st-flow-factga" style="width: 200px" />
+          <span>默认 GA 分配（逐 GA 的分配方式在下方 GA 定义库中逐行设置）</span>
+          <input type="text" value="fact / relation / synthesize 每块必生成；formula 扫描命中才生成" disabled style="width: 380px" />
         </label>
         <label class="field">
           <span>每 N 字符 1 个问题</span>
           <input type="text" id="set-qgl" style="width: 160px" />
-        </label>
-        <label class="field">
-          <span>仅读取前 N 块（0=全部）</span>
-          <input type="text" id="set-chunklimit" style="width: 120px" />
-        </label>
-        <label class="field">
-          <span>最多保留 N 问（0=全部）</span>
-          <input type="text" id="set-qlimit" style="width: 120px" />
         </label>
         <label class="field">
           <span>逐文件间隔（秒）</span>
@@ -176,15 +166,16 @@
         <label class="checkbox-field"><input type="checkbox" id="st-qgen" checked /> 问题生成（primary）</label>
         <label class="checkbox-field"><input type="checkbox" id="st-qcheck" checked /> Q 检查（judge，阈值 <input type="text" id="st-qcheck-th" style="width: 46px" value="4" />，批 <input type="text" id="st-qcheck-bs" style="width: 46px" value="8" />）</label>
         <label class="checkbox-field"><input type="checkbox" id="st-qoverlap" checked /> 重合度自查（本地模型，逐块判断方向重合，阈值 <input type="text" id="st-qoverlap-th" style="width: 46px" value="70" />%）</label>
+        <label class="checkbox-field"><input type="checkbox" id="st-qoverlap-global" checked /> 跨块重合度自查（全部块生成合并后，统一再查一遍跨块雷同，批 <input type="text" id="st-qoverlap-gbs" style="width: 46px" value="30" /> 问/次）</label>
         <label class="checkbox-field"><input type="checkbox" id="st-samplecheck" checked /> 抽样对比检查（judge 对抽中块独立生成参考问题并对比，抽 <input type="text" id="st-samplecheck-n" style="width: 46px" value="5" /> 块）</label>
-        <label class="checkbox-field"><input type="checkbox" id="st-mathtrack" checked /> 数学轨道（每块扫描数学触发条件，命中即加入对应数学 GA）</label>
+        <label class="checkbox-field"><input type="checkbox" id="st-fmtllm" checked /> 问题格式自查（LLM，判"能否脱离来源文本独立成立"，judge，批 <input type="text" id="st-fmtllm-bs" style="width: 46px" value="16" />；规则式来源表述拦截恒在）</label>
         <label class="checkbox-field"><input type="checkbox" id="st-multiturn" checked /> 多轮追问（数学轨/引用问题成链，逐轮生成前提/假设追问；追问证据不足自动丢弃）</label>
         <label class="checkbox-field"><input type="checkbox" id="st-mt-series" checked /> 同证据问题合并为系列链（formula→derive→assumption 深入顺序）</label>
         <label class="field"><span>非系列成链问题的追问轮数上限</span><input type="text" id="st-mt-rounds" style="width: 60px" value="1" /></label>
         <label class="checkbox-field"><input type="checkbox" id="st-mergedgen" checked /> 合并生成（每块一次调用覆盖全部 GA，省时省 token；失败自动回退逐 GA）</label>
       </div>
 
-      <h3 class="field-label">GA 定义库（11 个内置：非数学 6 个按角色分配、数学 5 个按触发启用）—— 分配在本工具完成：此处可改指令或停用（停用的 GA 不参与分配），也用于 AI 对比提示词</h3>
+      <h3 class="field-label">GA 定义库（11 个内置；默认启用 4 个：fact / relation / synthesize 每块必生成 + formula 扫描命中才生成，其余默认停用）——每行可改指令、启停、分配方式，也用于 AI 对比提示词</h3>
       <div id="ga-box"></div>
       <div class="download-bar">
         <button id="ga-add-btn" class="secondary">添加角度</button>
@@ -208,7 +199,7 @@
       </div>
       <details id="spv-sample-details" class="spv-sample">
         <summary>自定义示例片段（留空 = 内置示例：带公式的教材片段，可看到统一 GA + 数学触发叠加效果）</summary>
-        <textarea id="spv-sample-text" rows="6" spellcheck="false" placeholder="粘贴一段典型的 chunk 正文（支持 $…$ / $$…$$ LaTeX 公式）。数学轨道按内容触发：含公式或 derive / limit / assumption / definition 等触发词的片段会追加对应数学 GA。"></textarea>
+        <textarea id="spv-sample-text" rows="6" spellcheck="false" placeholder="粘贴一段典型的 chunk 正文（支持 $…$ / $$…$$ LaTeX 公式）。分配方式为「扫描命中才生成」的 GA（如 formula）会在含公式或触发词的片段上追加。"></textarea>
       </details>
       <div id="spv-out" class="spv-out"></div>
     </section>

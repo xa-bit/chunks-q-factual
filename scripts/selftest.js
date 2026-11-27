@@ -16,7 +16,7 @@ const {
 } = require("../server/prompts");
 const qutil = require("../server/qutil");
 const { BUILTIN_GA_DEFS, NON_MATH_GA_DEFS, MATH_GA_DEFS, ROLE_LABELS, trackOf } = require("../server/ga");
-const { resolveGaPairs, buildQuestionPrompt, toQuestionRow, buildStats, seededShuffle, chainEligible, loadChunksInput, parseGenItems } = require("../server/pipeline");
+const { resolveGaPairs, buildQuestionPrompt, toQuestionRow, buildStats, seededShuffle, chainEligible, loadChunksInput, parseGenItems, assignQuestionShares, runFormatCheck, formatCheckQuestion } = require("../server/pipeline");
 const { sanitizeSettings, sanitizeGaPairs, DEFAULT_SETTINGS, DEFAULT_GA_PAIRS, MODEL_PROVIDERS } = require("../server/state");
 const { chatUrls, normalizeEndpoint, newTokenStats, recordUsage, modelsUrls, parseModelList } = require("../server/llm");
 const review = require("../server/review");
@@ -42,10 +42,9 @@ check("角色标签存在（展示用）", ROLE_LABELS.overview.includes("概括
 console.log("== 角色→GA 分配（本工具职责） ==");
 const { assignGasFactual, resolveGaDef, detectMathGas, FACTUAL_DEFAULT_GAS } = require("../server/ga");
 check("factual 统一 GA：与内容无关的基础集", assignGasFactual("any textbook passage", {}).map((g) => g.name).join("+") === FACTUAL_DEFAULT_GAS.join("+"));
-check("factual 可配置 GA 集", assignGasFactual("text", { pipeline: { factualFlow: { gaNames: ["gap", "method"] } } }).map((g) => g.name).join("+") === "gap+method");
-check("factual 尊重 gaPairs 停用", assignGasFactual("text", { gaPairs: [{ name: "relation", enabled: false }], pipeline: { factualFlow: { gaNames: ["fact", "relation"] } } }).map((g) => g.name).join("+") === "fact");
-check("factual 数学触发叠加", assignGasFactual("The derivation proceeds: DISPLAYMATH with substitution.", {}).map((g) => g.name).includes("derive"));
-check("factual 数学轨道可关", assignGasFactual("DISPLAYMATH substitute", {}, { mathTrack: false }).every((g) => g.track === "non-math"));
+check("factual 逐 GA 分配方式：mode=always 覆盖 + 只用启用的 GA", assignGasFactual("text", { gaPairs: [{ name: "fact", enabled: true, mode: "always" }, { name: "formula", enabled: true, mode: "always" }] }).map((g) => g.name).join("+") === "fact+formula");
+check("factual 尊重 gaPairs 停用", assignGasFactual("text", { gaPairs: [{ name: "relation", enabled: false }, { name: "fact", enabled: true }, { name: "synthesize", enabled: true }] }).map((g) => g.name).join("+") === "fact+synthesize");
+check("factual mode=trigger：扫描命中才分配", assignGasFactual("The derivation proceeds: DISPLAYMATH with substitution.", { gaPairs: [{ name: "derive", enabled: true, mode: "trigger" }, { name: "fact", enabled: true, mode: "always" }] }).map((g) => g.name).includes("derive"));
 check("gaPairs 覆盖指令", (resolveGaDef("fact", { gaPairs: [{ name: "fact", prompt: "custom" }] }) || {}).prompt === "custom");
 check("gaPairs 停用返回 null", resolveGaDef("fact", { gaPairs: [{ name: "fact", enabled: false }] }) === null);
 check("数学触发扫描", (() => {
@@ -56,26 +55,25 @@ check("数学触发扫描", (() => {
 console.log("== 流程解析与 factual 统一 GA（教材流程） ==");
 const fa = assignGasFactual("plain textbook text", {});
 const fb = assignGasFactual("completely different passage DISPLAYMATH with formulas given by", {});
-check("factual 统一非数学 GA（与角色/内容无关）", fa.map((g) => g.name).join("+") === "fact+relation" && fb.map((g) => g.name).join("+").startsWith("fact+relation+formula"));
-check("factual GA 集可配置且尊重 gaPairs 停用", assignGasFactual("text", {}, { gaNames: ["gap", "method"] }).map((g) => g.name).join("+") === "gap+method" && assignGasFactual("text", { gaPairs: [{ name: "relation", enabled: false }], pipeline: { factualFlow: { gaNames: ["fact", "relation"] } } }).map((g) => g.name).join("+") === "fact");
-check("factual 数学轨道可关", assignGasFactual("DISPLAYMATH given by", {}, { mathTrack: false }).map((g) => g.track).every((t) => t === "non-math"));
+check("factual 统一 GA（与角色/内容无关）+ 数学触发叠加", fa.map((g) => g.name).join("+") === FACTUAL_DEFAULT_GAS.join("+") && fb.map((g) => g.name).join("+").startsWith("fact+relation+synthesize+formula"));
+check("factual GA 集可配置（gaPairs 即分配清单）", assignGasFactual("text", { gaPairs: [{ name: "fact", enabled: true, mode: "always" }] }).map((g) => g.name).join("+") === "fact" && assignGasFactual("text", { gaPairs: [{ name: "relation", enabled: false }, { name: "fact", enabled: true, mode: "always" }, { name: "synthesize", enabled: true, mode: "always" }] }).map((g) => g.name).join("+") === "fact+synthesize");
 
 console.log("== 提示词预览（零 LLM） ==");
 const { buildPromptPreview } = require("../server/promptpreview");
 const { assignChunkGas } = require("../server/pipeline");
 const pvChunks = [
   { index: 1, summary: "1 Intro", content: "Introduction text with definition of X.", role: "other", skipGen: false, premise: null, premiseRefs: [] },
-  { index: 2, summary: "2 Method", content: "We substitute: $a=b$ derivation.", role: "other", skipGen: false, premise: "[Eq (1) - quoted from Chunk 1]\na=b holds.", premiseRefs: [{ name: "Eq (1)", chunkIndex: 1 }] },
+  { index: 2, summary: "2 Method", content: "We substitute: $a=b$ derivation. The flux is given by $a=b$ here.", role: "other", skipGen: false, premise: "[Eq (1) - quoted from Chunk 1]\na=b holds.", premiseRefs: [{ name: "Eq (1)", chunkIndex: 1 }] },
   { index: 3, summary: "Refs", content: "references", role: "backmatter", skipGen: true, premise: null, premiseRefs: [] },
 ];
-const pvSettings = require("../server/state").sanitizeSettings({ chunkLimit: 0 });
+const pvSettings = require("../server/state").sanitizeSettings({});
 const pvFlow = assignChunkGas(pvChunks, pvSettings);
 const pv = buildPromptPreview({ stem: "doc", chunks: pvChunks, settings: pvSettings, profile: { flow: "research" }, flowInfo: pvFlow });
 check("预览含流程/分配表/合并与逐 GA 实例", pv.markdown.includes("Flow: factual") && pv.markdown.includes("GA assignment per chunk") && pv.markdown.includes("Merged prompts") && pv.markdown.includes("Per-GA prompts") && pv.markdown.includes('"fact"'));
 check("预览注入前提块与正文", pv.markdown.includes("Premises from earlier sections") && pv.markdown.includes("a=b holds.") && pv.markdown.includes("derivation"));
 check("skipGen 块不参与分配表", !/\| 3 \|/.test(pv.markdown.split("GA assignment per chunk")[1].split("##")[0]));
 check("factual 专版不注入角色引导块", (() => {
-  const s2 = require("../server/state").sanitizeSettings({ chunkLimit: 0 });
+  const s2 = require("../server/state").sanitizeSettings({});
   pvChunks[0].role = "intro";
   const f2 = assignChunkGas(pvChunks, s2);
   const pv2 = buildPromptPreview({ stem: "doc", chunks: pvChunks, settings: s2, profile: { flow: "factual" }, flowInfo: f2 });
@@ -83,7 +81,7 @@ check("factual 专版不注入角色引导块", (() => {
   return !pv2.markdown.includes("Fragment role and question focus");
 })());
 check("预览返回结构化 sections（标题/元信息/提示词齐全）", (() => {
-  const s2 = require("../server/state").sanitizeSettings({ chunkLimit: 0 });
+  const s2 = require("../server/state").sanitizeSettings({});
   const c2 = [{ index: 1, summary: "S", content: "Some text.", role: "other", skipGen: false, premise: null, premiseRefs: [] }];
   const p2 = buildPromptPreview({ stem: "doc", chunks: c2, settings: s2, profile: { flow: "factual" }, flowInfo: assignChunkGas(c2, s2) });
   return Array.isArray(p2.sections) && p2.sections.length >= 2 && p2.sections.every((s) => s.title && s.meta !== undefined && typeof s.prompt === "string" && s.prompt.includes("## Text to Analyze:"));
@@ -92,7 +90,7 @@ check("预览返回结构化 sections（标题/元信息/提示词齐全）", ((
 console.log("== 提示词预览（设置页示例模式，零 LLM、不落盘） ==");
 const { buildSamplePromptPreview, sampleChunk, SAMPLE_CHUNK_TEXT } = require("../server/promptpreview");
 const spv = buildSamplePromptPreview({ settings: pvSettings });
-check("示例预览：内置片段触发统一 GA + 数学触发叠加", spv.info.gaUsed.join("+") === "fact+relation+formula+definition", spv.info.gaUsed);
+check("示例预览：内置片段触发统一 GA + 数学触发叠加", spv.info.gaUsed.join("+") === "fact+relation+synthesize+formula", spv.info.gaUsed);
 check("示例预览：merged 与逐 GA 实例份数齐全", spv.sections.length === 1 + spv.info.gaUsed.length && spv.markdown.includes("Merged prompts") && spv.markdown.includes("Per-GA prompts"));
 check("示例预览：sections 与 markdown 同源且均含注入正文", spv.sections.every((s) => spv.markdown.includes(s.title)) && spv.sections.every((s) => s.prompt.includes("Air–Sea CO2 Exchange")));
 check("示例预览：占位符全部填充（无 {{text}}/{{number}}/{{gasBlock}} 残留）", spv.sections.every((s) => !s.prompt.includes("{{text}}") && !s.prompt.includes("{{number}}") && !s.prompt.includes("{{textLength}}") && !s.prompt.includes("{{gasBlock}}")));
@@ -192,7 +190,7 @@ check("无前提：纯正文", qutil.questionChunkContent(" BODY ", null, true) 
 
 console.log("== 提示词与解析 ==");
 check("问题提示词占位符", QUESTION_PROMPT_EN.includes("{{text}}") && QUESTION_PROMPT_EN.includes("{{number}}") && QUESTION_PROMPT_EN.includes("{{textLength}}"));
-check("中文模板占位符", QUESTION_PROMPT_ZH.includes("{{text}}") && QUESTION_PROMPT_ZH.includes("不少于 {{number}}"));
+check("中文模板占位符", QUESTION_PROMPT_ZH.includes("{{text}}") && QUESTION_PROMPT_ZH.includes("恰好生成 {{number}} 个问题"));
 check("模板填充", fillTemplate("N={{number}} L={{textLength}}", { number: 3, textLength: 900 }) === "N=3 L=900");
 check("JSON 提取（围栏）", Array.isArray(extractJson('思考...\n```json\n["q1","q2"]\n```')) && extractJson('```json\n["q1","q2"]\n```').length === 2);
 check("JSON 提取（杂讯）", Array.isArray(extractJson('前缀 ["a"] 后缀')));
@@ -299,9 +297,9 @@ fs.writeFileSync(path.join(tmp, "doc-chunks", "doc-chunks-meta.json"), JSON.stri
 // 成对扫描：目录同时有 -chunks.md 与 -chunks.jsonl 才入队；默认输出 = 所在文件夹
 fs.writeFileSync(path.join(tmp, "doc-chunks", "doc-chunks.md"), "# chunks md\n", "utf8");
 const entries = scanFiles([chunksPath]);
-check("文件模式：默认输出为 jsonl 所在文件夹", entries.length === 1 && entries[0].status === "ready" && entries[0].outDir === path.join(tmp, "doc-chunks"));
+check("文件模式：默认输出为所在文件夹下 <stem>-q 子文件夹", entries.length === 1 && entries[0].status === "ready" && entries[0].outDir === path.join(tmp, "doc-chunks", "doc-q"));
 const scanned = scanRoot(tmp);
-check("次级扫描：成对产物入队且输出=所在文件夹", scanned.length === 1 && scanned[0].inputPath === chunksPath && scanned[0].outDir === path.join(tmp, "doc-chunks") && scanned[0].status === "ready");
+check("次级扫描：成对产物入队且输出=<stem>-q 子文件夹", scanned.length === 1 && scanned[0].inputPath === chunksPath && scanned[0].outDir === path.join(tmp, "doc-chunks", "doc-q") && scanned[0].status === "ready");
 // 不成对（缺 -chunks.md）不入队
 fs.mkdirSync(path.join(tmp, "lonely"), { recursive: true });
 fs.writeFileSync(path.join(tmp, "lonely", "lonely-chunks.jsonl"), "{}\n", "utf8");
@@ -311,6 +309,7 @@ const entriesExplicit = scanFiles([chunksPath], path.join(tmp, "explicit-out"));
 check("文件模式：显式输出目录覆盖默认", entriesExplicit[0].outDir === path.join(tmp, "explicit-out"));
 const p = outputPaths(entries[0].outDir, "doc");
 check("产物路径后缀（q/qAll/refs/stats/review/meta，与 chunks 同目录）", p.q.endsWith("doc-q.jsonl") && p.qAll.endsWith("doc-q-all.jsonl") && p.refs.endsWith("doc-q-refs.json") && p.stats.endsWith("doc-q-stats.json") && p.review.endsWith("doc-q-review.md") && p.meta.endsWith("doc-q-meta.json"), p);
+fs.mkdirSync(entries[0].outDir, { recursive: true });
 fs.writeFileSync(p.q, "{}\n");
 const entriesDone = scanFiles([chunksPath]);
 check("已存在 -q.jsonl 视为 done", entriesDone[0].status === "done");
@@ -351,6 +350,29 @@ recordUsage(ts, "Q检查", null); // 响应未返回 usage
 check("token 统计：调用数/缺 usage 计数", ts.calls === 3 && ts.missingUsage === 1);
 check("token 统计：累计求和", ts.promptTokens === 150 && ts.completionTokens === 30 && ts.totalTokens === 180);
 check("token 统计：分阶段", ts.byStage["问题生成(fact)"].calls === 2 && ts.byStage["问题生成(fact)"].totalTokens === 180 && ts.byStage["Q检查"].missingUsage === 1);
+check("token 分摊到问题：均分且尾差归最后一个", (() => {
+  const qs = [{}, {}, {}];
+  assignQuestionShares({ prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 }, qs);
+  return qs[0].tokens.totalTokens === 36 && qs[1].tokens.totalTokens === 36 && qs[2].tokens.totalTokens === 38 &&
+    qs[0].tokens.promptTokens === 33 && qs[2].tokens.promptTokens === 34 && qs[2].tokens.completionTokens === 4;
+})());
+check("token 分摊：usage 缺失不标记", (() => { const qs = [{}]; assignQuestionShares(null, qs); return qs[0].tokens === undefined; })());
+
+console.log("== 问题格式自查（规则式，零 LLM） ==");
+check("格式自查：in the passage 命中", formatCheckQuestion("What is geochemistry defined as in the passage?").ok === false);
+check("格式自查：the passage state 命中", formatCheckQuestion("What does the passage state about carbon uptake?").ok === false);
+check("格式自查：Figure 2.1 命中", formatCheckQuestion("What is shown in Figure 2.1?").ok === false);
+check("格式自查：as mentioned above 命中", formatCheckQuestion("As mentioned above, why does k increase with wind speed?").ok === false);
+check("格式自查：中文 文中 命中", formatCheckQuestion("文中如何定义生物地球化学？").ok === false);
+check("格式自查：the passage of time 不误伤", formatCheckQuestion("What controls the passage of carbon into the deep ocean?").ok === true);
+check("格式自查：正常问题通过", formatCheckQuestion("Why does the solubility of CO2 increase as water cools?").ok === true);
+check("格式自查：批量写入 q.formatCheck", (() => { const qs = [{ question: "What is X?" }, { question: "In the text, what is X?" }]; runFormatCheck(qs); return qs[0].formatCheck.ok === true && qs[1].formatCheck.ok === false && qs[1].formatCheck.hits.length > 0; })());
+check("格式 LLM 提示词：核心原则=脱离来源文本独立成立", (() => {
+  const { FORMAT_CHECK_PROMPT, QUESTION_PROMPT_EN, QUESTION_PROMPT_ZH, MERGED_QUESTION_PROMPT_EN, MERGED_QUESTION_PROMPT_ZH } = require("../server/prompts");
+  return FORMAT_CHECK_PROMPT.includes("stand COMPLETELY ALONE") && FORMAT_CHECK_PROMPT.includes("NEVER seen the source") &&
+    QUESTION_PROMPT_EN.includes("NEVER seen the source") && MERGED_QUESTION_PROMPT_EN.includes("NEVER seen the source") &&
+    QUESTION_PROMPT_ZH.includes("从未见过原文") && MERGED_QUESTION_PROMPT_ZH.includes("从未见过原文");
+})());
 
 console.log("== 模型扫描（离线）与端点归一化 ==");
 check("models URL：endpoint 以 /v1 结尾不重复补", JSON.stringify(modelsUrls("http://127.0.0.1:8080/v1")) === JSON.stringify(["http://127.0.0.1:8080/v1/models"]));
@@ -372,10 +394,10 @@ const aiSettings = sanitizeSettings({
 });
 const aiP = buildAiVerifyPrompt(aiSettings, { inputPath: "/mnt/d/try/P2020-chunks/P2020-chunks.jsonl" });
 check("AI 提示词：GA 库含自定义与停用标注", aiP.includes('"factual"') && aiP.includes('"critique"') && aiP.includes("disabled"));
-check("AI 提示词：factual 方法论（统一 GA + 数学触发）", aiP.includes("THE SAME SET for every chunk") && aiP.includes("Track 2 — math GA, triggered anywhere") && aiP.includes("textbook section"));
+check("AI 提示词：factual 方法论（逐 GA 分配方式）", aiP.includes("Always-on GAs") && aiP.includes("Triggered GAs: enabled only when the unit") && aiP.includes("textbook section"));
 check("AI 提示词：证据绑定与跨轨去重", aiP.includes("VERBATIM") && aiP.includes("keep only the more specific math-track question"));
-check("AI 提示词：数量规则", aiP.includes("at least 1 per GA") && aiP.includes("2000"));
-check("AI 提示词：GA 库含 11 个定义（含停用标注）", (aiP.match(/\[math\]/g) || []).length === 5 && (aiP.match(/\[non-math\]/g) || []).length >= 6 && aiP.includes("disabled"));
+check("AI 提示词：数量规则（严格配额）", aiP.includes("strict quota — do not exceed the total") && aiP.includes("2000"));
+check("AI 提示词：GA 库含 11 个定义（含停用标注）", (aiP.match(/\[math,/g) || []).length === 5 && (aiP.match(/\[non-math,/g) || []).length >= 6 && aiP.includes("disabled"));
 check("AI 提示词：引用待分析文件名", aiP.includes("P2020-chunks.jsonl"));
 
 fs.rmSync(tmp, { recursive: true, force: true });

@@ -5,7 +5,7 @@
  * 完整提示词（不做任何 LLM 调用），落盘 <stem>-q-prompts-preview.md 供人工查验。
  *
  * 内容：
- * - 头部：流程解析结果、模型、语言、merged/数学轨道开关、模板来源；
+ * - 头部：流程解析结果、模型、语言、merged 开关、模板来源；
  * - GA 分配表：每块生效的 GA（research=角色分配 / factual=统一集 / math=内容触发）；
  * - Merged prompt（merged 模式）：每种不同的 GA 组合给出一份完整实例（用该组合的第一个块实例化）；
  * - Per-GA prompt（逐 GA 模式 / merged 失败回退）：每个 GA pair 一份完整实例（用首个命中块实例化）。
@@ -98,7 +98,7 @@ function buildPromptPreview({ stem, chunks, settings, profile, flowInfo }) {
   lines.push(`# chunks-q Question-Generation Prompt Preview: ${stem}`);
   lines.push("");
   lines.push(`- Flow: ${flow}${flow === "factual" ? " (textbook/narrative: ALL chunks share ONE prompt set)" : " (research: per-role GA assignment + math triggers)"} · source: ${flowInfo.source}`);
-  lines.push(`- Model: ${qModel.modelName || "?"} (${qModel.endpoint || "?"}) · language: ${lang} · merged mode: ${mergedMode ? "on" : "off"} · math track: ${flowInfo.mathOn ? "on" : "off"}`);
+  lines.push(`- Model: ${qModel.modelName || "?"} (${qModel.endpoint || "?"}) · language: ${lang} · merged mode: ${mergedMode ? "on" : "off"}`);
   lines.push(`- Template source: ${lang === "zh-CN" ? "settings.prompts['zh-CN']" : "settings.prompts.en"}${settings.prompts && settings.prompts.en && lang === "en" ? " (editable in Settings)" : ""}`);
   lines.push(`- Chunks: ${genChunks.length} generate questions (${chunks.length - genChunks.length} skipped) · ~1 question per ${genLength} chars · premise injected: ${settings.taskConfig?.derivationContext?.appendToChunk !== false ? "into prompt AND chunkContent" : "prompt only"}`);
   lines.push(`- GA used across document: ${gaUsed.length ? gaUsed.join(", ") : "(none)"}`);
@@ -143,7 +143,7 @@ function buildPromptPreview({ stem, chunks, settings, profile, flowInfo }) {
       const body = String(c.content || "").trim();
       const preamble = c.premise ? contextPreambleBlock(c.premise, lang) : "";
       const roleGuide = flow === "research" ? roleGuideBlock(c.role, lang) : "";
-      const want = Math.max(1, Math.ceil(body.length / genLength));
+      const want = Math.max(1, Math.round(body.length / genLength)); // 与 pipeline 一致：余数四舍五入、每块至少 1 问
       const prompt = buildMergedQuestionPrompt({
         lang,
         gas: c.gas,
@@ -174,8 +174,8 @@ function buildPromptPreview({ stem, chunks, settings, profile, flowInfo }) {
     const body = String(c.content || "").trim();
     const preamble = c.premise ? contextPreambleBlock(c.premise, lang) : "";
     const roleGuide = flow === "research" ? roleGuideBlock(c.role, lang) : "";
-    const totalWant = Math.max(1, Math.ceil(body.length / genLength));
-    const perPair = Math.max(1, Math.ceil(totalWant / (c.gas || []).length));
+    const totalWant = Math.max(1, Math.round(body.length / genLength));
+    const perPair = Math.max(1, Math.round(totalWant / (c.gas || []).length));
     const prompt = require("./pipeline").buildQuestionPrompt({ tpl, lang, pair, content: body, want: perPair, contextPreamble: preamble, roleGuide });
     emitPrompt(
       `Per-GA prompt — "${name}" [${pair.track}] (shown with Chunk ${c.index})`,
@@ -186,7 +186,7 @@ function buildPromptPreview({ stem, chunks, settings, profile, flowInfo }) {
 
   return {
     markdown: lines.join("\n"),
-    info: { flow, flowSource: flowInfo.source, gaUsed, chunkCount: genChunks.length, merged: mergedMode, mathOn: flowInfo.mathOn, lang },
+    info: { flow, flowSource: flowInfo.source, gaUsed, chunkCount: genChunks.length, merged: mergedMode, lang },
     sections,
   };
 }
