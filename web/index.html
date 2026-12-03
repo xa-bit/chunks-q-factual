@@ -90,8 +90,8 @@
 
     <!-- 浏览分块与问题 -->
     <section class="card">
-      <h2>浏览（分块 + 知识清单 + 视角规划 + 问题审阅）</h2>
-      <p class="hint">查看指定 <code>-chunks.jsonl</code> 的每个文本块内容、Stage 1 知识清单、Stage 2 视角规划及生成的问题（问题后标注主视角与知识目标）。生成完成后工作流停在「待人工审阅」：逐问接受 / 拒绝 / 编辑，完成后点「完成审阅」；重合度复核为可选步骤，可随时手动运行。同一源文件可能在多个目录产生过结果，下方「结果位置」默认选最新，可切换旧结果。浏览的同时会在输出目录生成 <code>&lt;stem&gt;-q-review.md</code>（离线浏览）。运行中的分块缓存（<code>&lt;stem&gt;-q-parts/</code>）会以「运行中」标记一并显示。</p>
+      <h2>浏览（分块 + 知识清单 + 复杂度关系计划 + 问题审阅）</h2>
+      <p class="hint">查看指定 <code>-chunks.jsonl</code> 的每个文本块内容、Step 1 知识清单、Step 2–6 复杂度关系计划及生成的问题（问题后标注 Level 1/2/3、planId 与知识目标）。生成完成后工作流停在「待人工审阅」：逐问接受 / 拒绝 / 编辑，完成后点「完成审阅」；重合度复核为可选步骤，可随时手动运行。同一源文件可能在多个目录产生过结果，下方「结果位置」默认选最新，可切换旧结果。浏览的同时会在输出目录生成 <code>&lt;stem&gt;-q-review.md</code>（离线浏览）。运行中的分块缓存（<code>&lt;stem&gt;-q-parts/</code>）会以「运行中」标记一并显示。</p>
       <div class="settings-grid">
         <label class="field">
           <span>分块文件路径（可输入，也可点"选择文件"浏览）</span>
@@ -203,7 +203,7 @@
         <label class="field"><span>非系列成链问题的追问轮数上限</span><input type="text" id="st-mt-rounds" style="width: 60px" value="1" /></label>
       </div>
       <h3 class="field-label">提示词库（全部运行时提示词统一预览）</h3>
-      <p class="hint">这里集中列出项目会发给 LLM 的全部提示词：Step 1 知识提取、Step 2 个体评估、Step 4 成对关系验证、Step 6 多知识整合验证、Step 7/8/9 三分支问题生成、多轮追问、重合度自查、格式自查、Q 检查、抽样对比。Step 3/5 为确定性代码，不列为 LLM 提示词。选择下拉项即可查看模板全文与占位符说明；模板中的 <code>{{...}}</code> 在运行时由代码注入。三阶段提示词为内置模板（单一事实源：server/prompts.js）；遗留逐 GA 基础模板仅供自查修正/抽样对比参考问题在后台使用，不再作为活动生成提示词列出。</p>
+      <p class="hint">这里集中列出项目会发给 LLM 的全部提示词：Step 1 知识提取、Step 2 个体评估、Step 4 成对关系验证、Step 6 多知识整合验证、Step 7/8/9 三分支问题生成、多轮追问、重合度自查、格式自查、Q 检查、抽样对比。Step 3/5 为确定性代码，不列为 LLM 提示词。选择下拉项即可查看模板全文与占位符说明；模板中的 <code>{{...}}</code> 在运行时由代码注入。十步提示词为内置模板（单一事实源：server/prompts.js）；遗留逐 GA 基础模板仅供自查修正/抽样对比参考问题在后台使用，不再作为活动生成提示词列出。</p>
       <div class="download-bar">
         <select id="prompt-lib-select"></select>
         <span id="prompt-lib-summary" class="summary"></span>

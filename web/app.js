@@ -702,7 +702,7 @@ $("quota-preview-btn").addEventListener("click", async () => {
       const rows = r.chunks
         .map((c) => `<tr><td>${c.index}</td><td>${c.summary}</td><td>${c.charLen}</td><td>${c.skipGen ? "跳过" : c.quota}</td></tr>`)
         .join("");
-      html += `<div class="quota-file"><b>${r.stem}</b>：${r.chunkCount} 块（生成 ${r.generatingChunks} 块）→ 知识点引导配额合计 <b>${r.totalKnowledgePoints ?? r.totalQuestions}</b>（N=${r.n} 字符/知识点，四舍五入、每块至少 1 个；最终问题数由 Stage 2 视角规划决定）`
+      html += `<div class="quota-file"><b>${r.stem}</b>：${r.chunkCount} 块（生成 ${r.generatingChunks} 块）→ 知识点引导配额合计 <b>${r.totalKnowledgePoints ?? r.totalQuestions}</b>（N=${r.n} 字符/知识点，四舍五入、每块至少 1 个；最终问题数由个体评估 + 关系图决定）`
         + `<details><summary>各块明细</summary><table class="stats-table"><thead><tr><th>块</th><th>章节</th><th>字符数</th><th>知识点配额</th></tr></thead><tbody>${rows}</tbody></table></details></div>`;
     } catch (err) {
       html += `<div class="quota-file"><b>${e.stem || "未命名"}</b>：✗ ${err.message}</div>`;
@@ -833,7 +833,7 @@ async function openBrowse({ inputPath, outDir, strictOutDir }) {
       : "";
   $("browse-summary").textContent = `${data.stem}：共 ${data.chunks.length} 块 · 保留 ${kept}/${data.totalQuestions} 问${tokNote}${
     data.stats && data.stats.byComplexity ? ` · L1/L2/L3: ${data.stats.byComplexity.level1_individual?.generated || 0}/${data.stats.byComplexity.level2_pairwise?.generated || 0}/${data.stats.byComplexity.level3_multi_knowledge?.generated || 0}` : ""
-  }${resultNote}（问题来源：${data.questionsFrom === "all" ? "全部问题（含剔除）" : "仅保留问题"}）· 离线文件：${data.reviewPath}${data.auditPath ? ` · 审计报告：${data.auditPath}` : ""}${data.correctionPath ? ` · 自查修正报告：${data.correctionPath}` : ""}${data.statusPath ? ` · 精简状态：${data.statusPath}` : ""}${data.knowledgePath ? ` · 知识清单：${data.knowledgePath}` : ""}${data.planPath ? ` · 视角规划：${data.planPath}` : ""}${data.crossCheckPath ? ` · 跨块复核：${data.crossCheckPath}` : ""}${data.withinCheckPath ? ` · 块内复核：${data.withinCheckPath}` : ""}${data.pipelineRefPath ? ` · 三阶段参考：${data.pipelineRefPath}` : ""}${partsNote}`;
+  }${resultNote}（问题来源：${data.questionsFrom === "all" ? "全部问题（含剔除）" : "仅保留问题"}）· 离线文件：${data.reviewPath}${data.auditPath ? ` · 审计报告：${data.auditPath}` : ""}${data.correctionPath ? ` · 自查修正报告：${data.correctionPath}` : ""}${data.statusPath ? ` · 精简状态：${data.statusPath}` : ""}${data.knowledgePath ? ` · 知识清单：${data.knowledgePath}` : ""}${data.planPath ? ` · 复杂度计划：${data.planPath}` : ""}${data.crossCheckPath ? ` · 跨块复核：${data.crossCheckPath}` : ""}${data.withinCheckPath ? ` · 块内复核：${data.withinCheckPath}` : ""}${data.pipelineRefPath ? ` · 十步参考：${data.pipelineRefPath}` : ""}${partsNote}`;
   renderWorkflowStatus(data.workflow);
   renderGaStats(data.stats);
   renderChunkList();
@@ -1038,12 +1038,12 @@ function showChunk(index) {
   detail.appendChild(h);
   detail.appendChild(meta);
 
-  // Stage 1 知识清单 + Stage 2 视角规划（折叠展示，来自 -q-knowledge.jsonl / -q-plan.jsonl）
+  // Step 1 知识清单 + Step 2–6 复杂度关系计划（折叠展示）
   if (c.knowledge && (c.knowledge.points || []).length) {
     const det = document.createElement("details");
     det.className = "premise-box";
     const sum = document.createElement("summary");
-    sum.textContent = `Stage 1 知识清单（${c.knowledge.points.length} 个知识点，配额 ${c.knowledge.quota ?? "—"} · 来自 -q-knowledge.jsonl）`;
+    sum.textContent = `Step 1 知识清单（${c.knowledge.points.length} 个知识点，配额 ${c.knowledge.quota ?? "—"} · 来自 -q-knowledge.jsonl）`;
     det.appendChild(sum);
     if (c.knowledge.overview && (c.knowledge.overview.mainPurpose || c.knowledge.overview.scope)) {
       const ov = document.createElement("p");
@@ -1151,7 +1151,7 @@ function showChunk(index) {
       const kt = document.createElement("span");
       kt.className = "kt-chip";
       kt.textContent = "目标: " + q.knowledgeTargets.join(", ");
-      kt.title = "该问题测试的知识目标 ID（Stage 1 知识清单 / Stage 2 规划）";
+      kt.title = "该问题测试的知识目标 ID（Step 1 清单 / 复杂度 plan）";
       line.appendChild(kt);
     }
     if (q.manualReview) {
@@ -1646,13 +1646,13 @@ async function loadAbout() {
     flow.appendChild(ol);
     body.appendChild(flow);
 
-    const ga = document.createElement("div");
-    ga.className = "about-block";
-    const names = (a.ga && a.ga.perspectives) || [];
-    ga.innerHTML =
-      `<b>问题视角（GA）</b>：[${names.join(", ")}] —— GA 是问题视角而非独立生成器，由 Stage 2 视角规划对每个知识目标动态选择；每个问题保留一个主视角。` +
-      ((a.ga && a.ga.note) ? `<br>${a.ga.note}` : "");
-    body.appendChild(ga);
+    const cx = document.createElement("div");
+    cx.className = "about-block";
+    const levels = (a.complexity && a.complexity.levels) || [];
+    cx.innerHTML =
+      `<b>复杂度层级</b>：[${levels.join(" / ")}] —— 三个独立生成分支；perspective/gaPair 仅为下游兼容别名。` +
+      ((a.complexity && a.complexity.note) ? `<br>${a.complexity.note}` : "");
+    body.appendChild(cx);
 
     const files = document.createElement("details");
     files.className = "about-files";

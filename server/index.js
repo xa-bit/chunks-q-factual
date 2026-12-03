@@ -130,23 +130,45 @@ function scanProjectFiles() {
   return out;
 }
 
-/** 运行流程描述（按当前设置生成，反映阶段开关与参数） */
+/** 运行流程描述（按当前设置生成，反映十步架构、分支开关与参数） */
 function flowDescription(settings) {
   const t = settings.taskConfig || {};
-  const on = (b) => (b ? "开" : "关");
+  const p = settings.pipeline || {};
+  const rel = p.relationshipAnalysis || {};
+  const gen = p.generation || {};
+  const qo = p.qOverlap || {};
+  const qc = p.questionCheck || {};
+  const sc = p.sampleCheck || {};
+  const fc = p.formatCheck || {};
   const d = t.derivationContext || {};
-  const qo = settings.pipeline.qOverlap || {};
-  const qc = settings.pipeline.questionCheck || {};
-  const sc = settings.pipeline.sampleCheck || {};
+  const on = (b) => (b ? "开" : "关");
+  const n = (v, fallback) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
+  const maxPairs = Math.max(1, Math.min(80, n(rel.maxPairCandidates, 80)));
+  const pairBatch = Math.max(3, Math.min(8, n(rel.pairBatchSize, 8)));
+  const multiBatch = Math.max(2, Math.min(4, n(rel.multiBatchSize, 4)));
+  const maxNeighbors = Math.max(1, Math.min(20, n(rel.maxNeighborsPerTarget, 6)));
+  const maxGroupSize = Math.max(3, Math.min(6, n(rel.maxGroupSize, 5)));
+  const maxGroups = Math.max(1, Math.min(100, n(rel.maxMultiGroups, 20)));
+  const concurrency = Math.max(1, n(gen.maxConcurrency, 1));
+  const levels = [
+    gen.individual !== false ? "L1 个体" : null,
+    gen.pairwise !== false ? "L2 成对" : null,
+    gen.multiKnowledge !== false ? "L3 多知识" : null,
+  ].filter(Boolean).join(" / ") || "全部分支关闭";
   return [
     `① 输入：次级扫描文件夹中成对的 <stem>-chunks.md + <stem>-chunks.jsonl（本工具不切分）；产物默认落盘在 chunks 所在文件夹`,
-    `② Stage 1 知识提取：每 ${t.knowledgePointLength} 字符约 1 个知识点（引导配额，可少可多）；产出知识清单（知识命题/类型/价值/定量地位 + 关系）`,
-    `③ Stage 2 视角规划：对每个知识目标在三个统一视角（descriptive 描述与概念 / relational 关系与解释 / integrative 整合与综合）中动态选择，低价值目标直接排除；不逐块分配、不全部触发`,
-    `④ Stage 3 问题生成：只执行被推荐的规划项；问题自包含、来源忠实；evidence 由代码按问题关键词自动回定位（匹配不到为 null，问题保留）；格式自查：规则（来源指向表述）${settings.pipeline.formatCheck?.enabled !== false ? "+ LLM（能否脱离来源文本独立成立）" : "（LLM 轮已关）"}；Q 检查：${on(qc.enabled)}（judge 阈值 ${qc.threshold}）`,
-    `⑤ Stage 4 人工审阅：生成完成即暂停（awaiting_manual_review），在浏览区逐问接受/拒绝/编辑；重合度自查默认${qo.enabled ? "开启（非默认配置）" : "关闭"}，可随时手动运行（浏览区「只检查」）`,
-    `⑥ 前提附录：appendToChunk ${d.appendToChunk !== false ? "开" : "关"}（前提包随 chunks.jsonl 到达，附加进 chunkContent 供 q-a 自含上下文）`,
-    `⑦ 抽样对比：${on(sc.enabled)}（judge 抽 ${sc.sampleChunks} 块生成参考问题对比，只记录不剔除）`,
-    `⑧ 产物（-chunks.jsonl 旁的 <stem>-q/）：-q.jsonl（q-a 契约）/ -q-all / -q-knowledge.jsonl（Stage 1 知识清单）/ -q-plan.jsonl（Stage 2 视角规划）/ -q-stats / -q-review.md / -q-audit.md（三阶段提示词+逐问判定链）/ -q-audit.json / -q-self-check-correction.md / -q-status.md / -q-cross-chunk-check.md / -q-within-chunk-check.md / -q-prompts-preview.md / -q-refs（转发）/ -q-meta（含 workflow 工作流状态）`,
+    `② Step 1 知识提取：每 ${t.knowledgePointLength} 字符约 1 个知识点（只作引导配额，可少可多）；产出知识命题/类型/价值/定量地位/evidence/科学锚点 + 显式关系（类型/方向/证据）`,
+    `③ Step 2 个体价值评估：逐知识点判断“能否独立成题”和关系角色（core / supporting_only / exclude）；个体资格与关系参与分开判断，不在此阶段生成问题`,
+    `④ Step 3 配对候选（确定性代码）：节点数 ≤12 时穷举，否则按显式关系、共享实体/变量/过程、词法邻近与 top-${maxNeighbors} 邻居召回；按分数去重排序，最多 ${maxPairs} 对。只是候选，不代表关系成立`,
+    `⑤ Step 4 成对关系验证（LLM）：每批 ${pairBatch} 对，判断关系是否存在、类型、方向、原文 evidence、graph_eligible 与 pairwise_question_worthy；单批失败不影响其他批；关系分析当前${rel.enabled !== false ? "开启" : "关闭"}`,
+    `⑥ Step 5 多知识组发现（确定性图算法）：只从 Step 4 验证通过的关系边发现 3–${maxGroupSize} 节点连通路径/汇聚/发散组，最多 ${maxGroups} 组；不从孤立节点或未验证关系造组`,
+    `⑦ Step 6 多知识整合验证（LLM）：每批 ${multiBatch} 组，判断整合必要性、目标必要性、结构、integrated_understanding、与 L1/L2 的区分；不足 3 个目标不降级为 L2`,
+    `⑧ Step 7/8/9 三个独立生成分支：${levels}；每 plan 一题，只执行批准的 plan；分支独立失败/部分成功；本地默认并发 ${concurrency}，Level 1 优先启动；evidence 由代码按问题关键词自动回定位（匹配不到为 null，问题保留）`,
+    `⑨ Step 10 问题格式检查：规则版（来源指向表述）${fc.enabled !== false ? " + LLM（判断能否脱离来源文本独立成立）" : " + LLM 轮已关"}；只接收问题文本，不改变科学含义`,
+    `⑩ 人工审阅（Stage 4）：生成完成即暂停（awaiting_manual_review），在浏览区逐问接受/拒绝/编辑；重合度自查默认${qo.enabled ? "开启（非默认配置）" : "关闭"}，可随时手动运行（浏览区「只检查」）`,
+    `⑪ 参考问题格式/Q 检查：Q 检查 ${on(qc.enabled)}（judge 阈值 ${qc.threshold}）；抽样对比 ${on(sc.enabled)}（judge 抽 ${sc.sampleChunks} 块生成参考问题对比，只记录不剔除）`,
+    `⑫ 前提附录：appendToChunk ${d.appendToChunk !== false ? "开" : "关"}（前提包随 chunks.jsonl 到达，附加进 chunkContent 供 q-a 自含上下文）`,
+    `⑬ 产物（-chunks.jsonl 旁的 <stem>-q/）：-q.jsonl（q-a 契约 + complexityLevel/planId/knowledgeTargets/relationIds）/ -q-all / -q-knowledge.jsonl（Step 1 知识清单）/ -q-plan.jsonl（Step 2–6 复杂度计划与候选/验证/组的决策）/ -q-stats（byComplexity + relationshipStatistics）/ -q-review.md / -q-audit.md（十步提示词 + 逐问判定链）/ -q-audit.json / -q-status.md / -q-pipeline-prompts.md（十步参考）/ -q-refs（转发）/ -q-meta（含 workflow 与分支状态）`,
   ];
 }
 
@@ -166,16 +188,15 @@ async function handleApi(req, res, pathname, body) {
   }
 
   if (pathname === "/api/about") {
-    const { PERSPECTIVES } = require("./ga");
     return sendJson(res, 200, {
       ok: true,
       name: "chunks-q-factual",
       port: PORT,
       files: scanProjectFiles(),
       flow: flowDescription(state.settings),
-      ga: {
-        perspectives: PERSPECTIVES.map((p) => p.name),
-        note: "GA = question perspective；Stage 2 视角规划动态选择，不再逐块分配",
+      complexity: {
+        levels: ["Level 1 — Individual", "Level 2 — Pairwise", "Level 3 — Multi-knowledge"],
+        note: "perspective/gaPair 仅为下游兼容别名；新生成逻辑使用 complexityLevel/complexityType/planId/knowledgeTargets。",
       },
     });
   }
