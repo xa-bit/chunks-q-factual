@@ -607,11 +607,12 @@ $("stop-btn").addEventListener("click", async () => {
 });
 
 /** 异步任务：启动后返回 jobId，轮询状态；浏览器不再维持长 HTTP 请求。 */
-async function runProcessAsync(payload) {
+async function runProcessAsync(payload, onLog = () => {}) {
   const start = await api("/api/process", { ...payload, async: true });
   if (start.skipped) return start;
   const jobId = start.jobId;
   let failures = 0;
+  let printed = 0;
   for (;;) {
     let st = null;
     try {
@@ -624,6 +625,10 @@ async function runProcessAsync(payload) {
       continue;
     }
     if (st.lastLog) $("process-summary").textContent = `${st.elapsedSec ? `[${st.elapsedSec}s] ` : ""}${st.lastLog}`;
+    for (const line of (st.logs || []).slice(printed)) {
+      printed++;
+      onLog(line);
+    }
     if (st.done) {
       if (st.error) throw new Error(st.error);
       return st.result || { ok: true, logs: st.logs || [] };
@@ -658,12 +663,12 @@ $("process-btn").addEventListener("click", async () => {
         outDir: e.outDir,
         force: settings.force,
         chunkIndexes,
-      });
+      }, (line) => addLog("", line, ""));
       if (r.skipped) {
         addLog("", e.stem, r.reason);
       } else {
         ok++;
-        addLog("ok", e.stem, (r.logs || []).join(" | "));
+        addLog("ok", e.stem, "完成（详细日志见上方）");
       }
     } catch (err) {
       fail++;

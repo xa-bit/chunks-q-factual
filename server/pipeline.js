@@ -667,15 +667,19 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
       } catch (e) {
         if (stop.stopped) break;
         stageError = e.message;
-        if (attempt === 2) log(`  块 ${i + 1} 三阶段生成失败（重试后仍失败）：${e.message}`);
-        else log(`  块 ${i + 1} 三阶段生成失败，整块重试：${e.message}`);
+        if (e.noChunkRetry) {
+          log(`  块 ${chunk.index} 复杂度生成失败（已完成降配额重试，不再重复整块）：${e.message}`);
+          break;
+        }
+        if (attempt === 2) log(`  块 ${chunk.index} 复杂度生成失败（重试后仍失败）：${e.message}`);
+        else log(`  块 ${chunk.index} 复杂度生成失败，整块重试：${e.message}`);
         await sleep(3000);
       }
     }
     if (stop.stopped) break;
     if (!stageResult) {
       chunkGenFailed = true;
-      log(`  块 ${i + 1} 标记为生成失败（不写入分块缓存，重跑时重试整块）${stageError ? `：${stageError}` : ""}`);
+      log(`  块 ${chunk.index} 标记为生成失败（不写入分块缓存，重跑时重试整块）${stageError ? `：${stageError}` : ""}`);
       continue;
     }
     const branchFailures = Object.entries(stageResult.status || {}).filter(([k, v]) => (v === "failed" || v === "partial") && ["individual_generation","pairwise_generation","multi_generation","pair_validation","multi_validation"].includes(k));

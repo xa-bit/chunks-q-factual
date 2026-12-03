@@ -60,7 +60,7 @@ function stageMaxTokens(model, estimate) {
   // DeepSeek reasoning models consume output budget before the final JSON answer.
   // A 4096 cap can leave content empty even when the API reports a valid response.
   const deepseek = /deepseek/i.test(String(model && (model.endpoint || model.modelId || model.modelName) || ""));
-  return Math.max(configured, deepseek ? 8192 : 0, Math.ceil(estimate + 800));
+  return Math.max(configured, deepseek ? 16384 : 0, Math.ceil(estimate + 800));
 }
 
 function normalizeIndividualAssessment(parsed, inventory, { log = () => {} } = {}) {
@@ -403,19 +403,45 @@ async function runComplexityStagesForChunk({
     if (tokens) recordUsage(tokens, stage, u, fr);
   };
   const call = async (prompt, key, stageName, estimateOut) => gate(async () => {
-    const out = await chatCompletion({ ...model, maxTokens: stageMaxTokens(model, estimateOut) }, prompt, {
-      timeoutMs: 600000, retries: 0, signal, tokens, stage: stageName,
-      onUsage: usageFor(stageName, key),
-    });
-    return out;
+    try {
+      return await chatCompletion({ ...model, maxTokens: stageMaxTokens(model, estimateOut) }, prompt, {
+        timeoutMs: 600000, retries: 0, signal, tokens, stage: stageName,
+        onUsage: usageFor(stageName, key),
+      });
+    } catch (e) {
+      // 把失败阶段写进错误，网页日志可直接看到是 Step 1 还是 Step 4。
+      throw new Error(`${stageName}: ${e.message}`);
+    }
   });
-  const callJson = async (prompt, key, stageName, estimateOut) => extractJson(await call(prompt, key, stageName, estimateOut));
+  const callJson = async (prompt, key, stageName, estimateOut) => {
+    const text = await call(prompt, key, stageName, estimateOut);
+    try { return extractJson(text); } catch (e) { throw new Error(`${stageName}: JSON 解析失败: ${e.message}`); }
+  };
 
   // Step 1
   try {
-    const p1 = fillTemplate(KNOWLEDGE_ANALYSIS_PROMPT_EN, { number: quota, text: body });
+    let p1 = fillTemplate(KNOWLEDGE_ANALYSIS_PROMPT_EN, { number: quota, text: body });
     prompts.analysis = p1;
-    const inventory = normalizeInventory(await callJson(p1, "analysis", `知识提取(块${chunk.index})`, quota * 180), { log, text: body });
+    let inventory;
+    try {
+      inventory = normalizeInventory(await callJson(p1, "analysis", `Step 1 知识提取(块${chunk.index})`, quota * 180), { log, text: body });
+    } catch (e) {
+      // DeepSeek reasoning 模型偶发把输出预算消耗在思维链上；降配额重试一次，
+      // 仍失败才交给外层整块重试，避免直接丢弃整个 chunk。
+      if (!/finish_reason=length/i.test(e.message) || quota <= 1) throw e;
+      const reduced = Math.max(1, Math.floor(quota * 0.6));
+      if (reduced >= quota) throw e;
+      log(`  块 ${chunk.index} Step 1 输出 token 超限，降低知识点引导配额 ${quota} → ${reduced} 重试一次`);
+      p1 = fillTemplate(KNOWLEDGE_ANALYSIS_PROMPT_EN, { number: reduced, text: body }) + "\n\nReturn compact JSON only; keep evidence quotes short and do not repeat the prompt.";
+      prompts.analysis = p1;
+      try {
+        inventory = normalizeInventory(await callJson(p1, "analysis", `Step 1 知识提取重试(块${chunk.index})`, reduced * 180), { log, text: body });
+      } catch (e2) {
+        // 已经降配额并压缩提示词仍超限，重复整块请求只会重复烧 token。
+        e2.noChunkRetry = true;
+        throw e2;
+      }
+    }
     status.knowledge_extraction = "completed";
     log(`  块 ${chunk.index} Step 1 完成：${inventory.points.length} 知识点，${inventory.relations.length} 关系`);
 
@@ -425,7 +451,7 @@ async function runComplexityStagesForChunk({
       inventory: jsonBlock({ chunk_overview: inventory.overview, knowledge_inventory: inventory.points, knowledge_relations: inventory.relations }),
     });
     prompts.assessment = p2;
-    const assessment = normalizeIndividualAssessment(await callJson(p2, "assessment", `个体价值评估(块${chunk.index})`, inventory.points.length * 100), inventory, { log });
+    const assessment = normalizeIndividualAssessment(await callJson(p2, "assessment", `Step 2 个体评估(块${chunk.index})`, inventory.points.length * 100), inventory, { log });
     status.individual_assessment = "completed";
     log(`  块 ${chunk.index} Step 2 完成：个体可问 ${assessment.individualTargets.length}，关系核心 ${assessment.coreTargets.length}，支持 ${assessment.supportingTargets.length}，排除 ${assessment.excludedTargets.length}`);
 
@@ -444,7 +470,7 @@ async function runComplexityStagesForChunk({
       });
       prompts.individualGeneration = p7;
       try {
-        const parsed = await callJson(p7, "individualGeneration", `个体问题生成(块${chunk.index})`, individualPlans.length * 100);
+        const parsed = await callJson(p7, "individualGeneration", `Step 7 个体生成(块${chunk.index})`, individualPlans.length * 100);
         const normalized = normalizeGenerated(parsed, individualPlans, 1, inventory, assessment, null);
         status.individual_generation = normalized.missing.length ? "partial" : "completed";
         log(`  块 ${chunk.index} Step 7 完成：${normalized.items.length}/${individualPlans.length} 个体问题`);
@@ -486,7 +512,7 @@ async function runComplexityStagesForChunk({
         let done = false;
         for (let attempt = 1; attempt <= 2 && !done; attempt++) {
           try {
-            const parsed = await callJson(p4, "pairValidation", `成对关系验证(块${chunk.index})`, batches[bi].length * 160);
+            const parsed = await callJson(p4, "pairValidation", `Step 4 成对验证(块${chunk.index})`, batches[bi].length * 160);
             pairVerdicts.push(...normalizePairwiseVerdicts(parsed, batches[bi], inventory, assessment, { text: body, log }));
             done = true;
           } catch (e) {
@@ -523,7 +549,7 @@ async function runComplexityStagesForChunk({
       });
       prompts.pairwiseGeneration = p8;
       try {
-        const parsed = await callJson(p8, "pairwiseGeneration", `成对问题生成(块${chunk.index})`, pairPlans.length * 120);
+        const parsed = await callJson(p8, "pairwiseGeneration", `Step 8 成对生成(块${chunk.index})`, pairPlans.length * 120);
         const normalized = normalizeGenerated(parsed, pairPlans, 2, inventory, assessment, graph);
         status.pairwise_generation = normalized.missing.length ? "partial" : "completed";
         log(`  块 ${chunk.index} Step 8 完成：${normalized.items.length}/${pairPlans.length} 成对问题`);
@@ -565,7 +591,7 @@ async function runComplexityStagesForChunk({
         let done = false;
         for (let attempt = 1; attempt <= 2 && !done; attempt++) {
           try {
-            const parsed = await callJson(p6, "multiValidation", `多知识整合验证(块${chunk.index})`, batches[bi].length * 220);
+            const parsed = await callJson(p6, "multiValidation", `Step 6 整合验证(块${chunk.index})`, batches[bi].length * 220);
             integrationVerdicts.push(...normalizeIntegrationVerdicts(parsed, batches[bi], graph, inventory, { text: body, log }));
             done = true;
           } catch (e) {
@@ -593,7 +619,7 @@ async function runComplexityStagesForChunk({
       });
       prompts.multiGeneration = p9;
       try {
-        const parsed = await callJson(p9, "multiGeneration", `多知识问题生成(块${chunk.index})`, multiPlans.length * 140);
+        const parsed = await callJson(p9, "multiGeneration", `Step 9 多知识生成(块${chunk.index})`, multiPlans.length * 140);
         const normalized = normalizeGenerated(parsed, multiPlans, 3, inventory, assessment, graph);
         status.multi_generation = normalized.missing.length ? "partial" : "completed";
         log(`  块 ${chunk.index} Step 9 完成：${normalized.items.length}/${multiPlans.length} 多知识问题`);
