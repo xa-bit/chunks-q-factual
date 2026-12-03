@@ -274,6 +274,22 @@ check("Step 2：每个目标恰好一个评估，个体资格与关系角色独�
 check("Step 2：缺评估/非法枚举拒绝（不静默默认纳入）", (() => {
   try { complexity.normalizeIndividualAssessment({ target_assessments: [{ target_id: "K1", individual_question_eligible: true, individual_question_value: "high", relationship_role: "core" }] }, cxInventory); return false; } catch { return true; }
 })());
+// Step 3 全量穷举 + 4N 预算
+const manyPoints = Array.from({ length: 14 }, (_, i) => ({ id: `K${i + 1}`, proposition: `Proposition ${i + 1} about ocean mixing and heat.`, keyEntities: ["ocean"], keyVariables: ["heat"], keyProcesses: ["mixing"] }));
+const manyInv = { points: manyPoints, relations: [] };
+const manyAssessment = complexity.normalizeIndividualAssessment({ target_assessments: manyPoints.map((p) => ({ target_id: p.id, individual_question_eligible: true, individual_question_value: "high", relationship_role: "core" })) }, manyInv);
+const manyCandidates = complexity.generatePairwiseCandidates(manyInv, manyAssessment, {});
+check("Step 3：取消 12 节点限制，14 节点穷举 91 对后按 4N 保留 56 对", manyCandidates.length === 56 && manyCandidates[0].candidateId !== undefined && manyCandidates.every((c) => c.candidateSources.includes("exhaustive_pair")));
+check("Step 3：候选分完全由确定性代码产生（同输入同分同序）", (() => {
+  const a = complexity.generatePairwiseCandidates(manyInv, manyAssessment, {});
+  const b = complexity.generatePairwiseCandidates(manyInv, manyAssessment, {});
+  return JSON.stringify(a.map((x) => [x.candidateId, x.candidateScore])) === JSON.stringify(b.map((x) => [x.candidateId, x.candidateScore]));
+})());
+check("Step 4：LLM 通过后按 2N 预算再次收缩，按 value 优先", (() => {
+  const verdicts = Array.from({ length: 8 }, (_, i) => ({ candidateId: `P-K${i + 1}-K${i + 2}`, relationExists: true, graphEligible: true, pairwiseQuestionWorthy: true, value: i === 7 ? "low" : i < 4 ? "high" : "medium", candidateScore: 0.1 * i }));
+  const out = complexity.selectTopPairVerdicts(verdicts, 4);
+  return out.filter((v) => v.selectedForGraph).length === 4 && out.filter((v) => v.selectedForGraph).every((v) => v.value !== "low");
+})());
 const cxCandidates = complexity.generatePairwiseCandidates(cxInventory, cxAssessment, { pipeline: { relationshipAnalysis: { maxPairCandidates: 100, maxNeighborsPerTarget: 6 } } });
 check("Step 3：小库存穷举 + Stage1 显式关系保留、排除节点不进入", cxCandidates.some((c) => c.candidateId === "P-K1-K2" && c.candidateSources.includes("stage1_relation")) && !cxCandidates.some((c) => c.targets.includes("K4")) && cxCandidates.length === 3);
 const cxVerdicts = complexity.normalizePairwiseVerdicts({ pairwise_verdicts: cxCandidates.map((c) => ({ candidate_id: c.candidateId, relation_exists: true, relation_type: "dependency", direction: "A_TO_B", relationship: "x", evidence: ["Rossby number constrains geostrophic balance."], graph_eligible: true, pairwise_question_worthy: c.targets.every((t) => t !== "K4"), value: "high", reason: "x" })) }, cxCandidates, cxInventory, cxAssessment, { text: cxText });

@@ -81,7 +81,7 @@ function listPromptLibrary(settings) {
     entry({
       key: "pair-validation",
       title: "Step 4：成对关系验证",
-      description: "批量验证 Step 3 生成的候选对：relation_exists、direction、关系描述、原文 evidence、graph_eligible、pairwise_question_worthy。",
+      description: "批量验证 Step 3 保留的候选对（≤知识点数×4）：relation_exists、direction、关系描述、原文 evidence、graph_eligible、pairwise_question_worthy；LLM 通过后再按 value + Step3 客观分排序，最多保留知识点数×2 对进入关系图。",
       content: PAIRWISE_RELATION_VALIDATION_PROMPT_EN,
       stage: "Step 4 关系验证",
       status: enabled("relationshipAnalysis") ? "启用" : "已关闭",

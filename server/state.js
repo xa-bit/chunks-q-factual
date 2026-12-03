@@ -81,8 +81,6 @@ const DEFAULT_SETTINGS = {
       enabled: true,
       modelKey: "primary",
       pairBatchSize: 8,
-      maxPairCandidates: 80,
-      maxNeighborsPerTarget: 6,
       multiBatchSize: 4,
       maxGroupSize: 5,
       maxMultiGroups: 20,

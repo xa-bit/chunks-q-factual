@@ -143,10 +143,9 @@ function flowDescription(settings) {
   const d = t.derivationContext || {};
   const on = (b) => (b ? "开" : "关");
   const n = (v, fallback) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
-  const maxPairs = Math.max(1, Math.min(80, n(rel.maxPairCandidates, 80)));
+
   const pairBatch = Math.max(3, Math.min(8, n(rel.pairBatchSize, 8)));
   const multiBatch = Math.max(2, Math.min(4, n(rel.multiBatchSize, 4)));
-  const maxNeighbors = Math.max(1, Math.min(20, n(rel.maxNeighborsPerTarget, 6)));
   const maxGroupSize = Math.max(3, Math.min(6, n(rel.maxGroupSize, 5)));
   const maxGroups = Math.max(1, Math.min(100, n(rel.maxMultiGroups, 20)));
   const concurrency = Math.max(1, n(gen.maxConcurrency, 1));
@@ -159,9 +158,9 @@ function flowDescription(settings) {
     `① 输入：次级扫描文件夹中成对的 <stem>-chunks.md + <stem>-chunks.jsonl（本工具不切分）；产物默认落盘在 chunks 所在文件夹`,
     `② Step 1 知识提取：每 ${t.knowledgePointLength} 字符约 1 个知识点（只作引导配额，可少可多）；产出知识命题/类型/价值/定量地位/evidence/科学锚点 + 显式关系（类型/方向/证据）`,
     `③ Step 2 个体价值评估：逐知识点判断“能否独立成题”和关系角色（core / supporting_only / exclude）；个体资格与关系参与分开判断，不在此阶段生成问题`,
-    `④ Step 3 配对候选（确定性代码）：节点数 ≤12 时穷举，否则按显式关系、共享实体/变量/过程、词法邻近与 top-${maxNeighbors} 邻居召回；按分数去重排序，最多 ${maxPairs} 对。只是候选，不代表关系成立`,
-    `⑤ Step 4 成对关系验证（LLM）：每批 ${pairBatch} 对，判断关系是否存在、类型、方向、原文 evidence、graph_eligible 与 pairwise_question_worthy；单批失败不影响其他批；关系分析当前${rel.enabled !== false ? "开启" : "关闭"}`,
-    `⑥ Step 5 多知识组发现（确定性图算法）：只从 Step 4 验证通过的关系边发现 3–${maxGroupSize} 节点连通路径/汇聚/发散组，最多 ${maxGroups} 组；不从孤立节点或未验证关系造组`,
+    `④ Step 3 配对候选（确定性代码）：对全部非 exclude 知识点穷举两两组合，不设 12 节点限制；按“显式关系 > 共享科学锚点 > 词法相似”客观打分，排序后保留最多 知识点数×4 个候选对。只是候选，不代表关系成立`,
+    `⑤ Step 4 成对关系验证（LLM）：每批 ${pairBatch} 对，判断关系是否存在、类型、方向、原文 evidence、graph_eligible 与 pairwise_question_worthy；LLM 通过后再按 value + Step3 客观分排序，最多保留 知识点数×2 个候选对进入图；单批失败不影响其他批；关系分析当前${rel.enabled !== false ? "开启" : "关闭"}`,
+    `⑥ Step 5 多知识组发现（确定性图算法）：只从 Step 4 最终保留 ≤知识点数×2 的验证关系边发现 3–${maxGroupSize} 节点连通路径/汇聚/发散组，最多 ${maxGroups} 组；不从孤立节点或未验证关系造组`,
     `⑦ Step 6 多知识整合验证（LLM）：每批 ${multiBatch} 组，判断整合必要性、目标必要性、结构、integrated_understanding、与 L1/L2 的区分；不足 3 个目标不降级为 L2`,
     `⑧ Step 7/8/9 三个独立生成分支：${levels}；每 plan 一题，只执行批准的 plan；分支独立失败/部分成功；本地默认并发 ${concurrency}，Level 1 优先启动；evidence 由代码按问题关键词自动回定位（匹配不到为 null，问题保留）`,
     `⑨ Step 10 问题格式检查：规则版（来源指向表述）${fc.enabled !== false ? " + LLM（判断能否脱离来源文本独立成立）" : " + LLM 轮已关"}；只接收问题文本，不改变科学含义`,

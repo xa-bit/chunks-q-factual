@@ -237,7 +237,7 @@ function reviewMarkdown({ stem, inputPath, chunks, questions, gaPairs, stats, kn
       lines.push(`### Step 2-6 - Complexity Relationship Plan`);
       lines.push("");
       lines.push(`- Individual eligible: ${cs.eligibleIndividualTargets ?? "—"} · relationship nodes: ${cs.relationshipNodes ?? "—"} · excluded: ${(plan.individualAssessments || []).filter((a) => a.relationshipRole === "exclude").length}`);
-      lines.push(`- Candidate pairs: ${cs.pairCandidates ?? 0} · validated edges: ${cs.validatedEdges ?? 0} · approved Level 2 plans: ${(plan.pairwiseRelations || []).filter((v) => v.pairwiseQuestionWorthy).length}`);
+      lines.push(`- Candidate pairs: ${cs.pairCandidates ?? 0} / budget ${cs.pairCandidateBudget ?? "—"} · LLM accepted: ${cs.llmAcceptedPairs ?? 0} · selected for graph: ${cs.selectedPairs ?? 0} / ${cs.selectedPairBudget ?? "—"} · validated edges: ${cs.validatedEdges ?? 0} · approved Level 2 plans: ${(plan.pairwiseRelations || []).filter((v) => v.pairwiseQuestionWorthy).length}`);
       lines.push(`- Multi groups: ${cs.multiGroupCandidates ?? 0} · approved Level 3 plans: ${cs.approvedGroups ?? 0}`);
       lines.push("");
       lines.push("| Target | Individual eligible | Value | Relationship role |");

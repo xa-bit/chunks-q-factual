@@ -441,7 +441,7 @@ function auditMarkdown(data) {
   lines.push("");
   if (s.relationshipStatistics) {
     const r = s.relationshipStatistics;
-    lines.push(`Relationship graph: ${r.candidatePairs} candidate pairs · ${r.validatedPairs} validated · ${r.rejectedPairs} rejected · ${r.approvedPairQuestions} Level 2 plans · ${r.candidateIntegrationGroups} multi candidates · ${r.approvedIntegrationGroups} approved groups`);
+    lines.push(`Relationship graph: ${r.candidatePairs} candidate pairs (4N budget) · ${r.llmAcceptedPairs} LLM accepted · ${r.selectedPairs} selected for graph (2N) · ${r.unselectedPairs} over-budget · ${r.rejectedPairs} rejected · ${r.approvedPairQuestions} Level 2 plans · ${r.candidateIntegrationGroups} multi candidates · ${r.approvedIntegrationGroups} approved groups`);
     lines.push("");
   }
   lines.push(`Knowledge points extracted: ${s.knowledgePoints ?? 0} · complexity plans: ${s.complexityPlanItems ?? 0}`);

@@ -405,8 +405,6 @@ function currentSettings() {
         enabled: $("st-relanalysis").checked,
         modelKey: "primary",
         pairBatchSize: 8,
-        maxPairCandidates: 80,
-        maxNeighborsPerTarget: 6,
         multiBatchSize: 4,
         maxGroupSize: 5,
         maxMultiGroups: 20,
@@ -1068,7 +1066,7 @@ function showChunk(index) {
       const cs = c.plan.candidateStatistics || {};
       const planTitle = document.createElement("p");
       planTitle.className = "hint";
-      planTitle.textContent = `复杂度关系规划：个体可问 ${cs.eligibleIndividualTargets ?? 0} · 候选对 ${cs.pairCandidates ?? 0} · 已验证边 ${cs.validatedEdges ?? 0} · 多知识组 ${cs.multiGroupCandidates ?? 0} · 批准组 ${cs.approvedGroups ?? 0}`;
+      planTitle.textContent = `复杂度关系规划：个体可问 ${cs.eligibleIndividualTargets ?? 0} · 候选对 ${cs.pairCandidates ?? 0}（4N 上限 ${cs.pairCandidateBudget ?? "—"}）· LLM 接受 ${cs.llmAcceptedPairs ?? 0} · 入图 ${cs.selectedPairs ?? 0}/${cs.selectedPairBudget ?? "—"} · 多知识组 ${cs.multiGroupCandidates ?? 0} · 批准组 ${cs.approvedGroups ?? 0}`;
       det.appendChild(planTitle);
       const aTable = document.createElement("table");
       aTable.className = "stats-table";

@@ -402,7 +402,8 @@ function buildStats({ questions, gaPairNames, sampleSummary, planStats = null })
     manualReview,
     byComplexity,
     relationshipStatistics: planStats || {
-      candidatePairs: 0, validatedPairs: 0, rejectedPairs: 0, approvedPairQuestions: 0,
+      candidatePairs: 0, llmAcceptedPairs: 0, selectedPairs: 0, validatedPairs: 0,
+      rejectedPairs: 0, unselectedPairs: 0, approvedPairQuestions: 0,
       candidateIntegrationGroups: 0, approvedIntegrationGroups: 0, rejectedIntegrationGroups: 0,
     },
     byTrack,
@@ -1389,15 +1390,18 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
   const perspectiveNames = [...new Set([...PERSPECTIVES.map((p) => p.name), ...rows.map((r) => r.gaPair)])];
   const relationStats = {
     candidatePairs: knowledgeRows.reduce((n, k) => n + (k.plan?.candidateStatistics?.pairCandidates || 0), 0),
+    llmAcceptedPairs: knowledgeRows.reduce((n, k) => n + (k.plan?.candidateStatistics?.llmAcceptedPairs || 0), 0),
+    selectedPairs: knowledgeRows.reduce((n, k) => n + (k.plan?.candidateStatistics?.selectedPairs || 0), 0),
     validatedPairs: knowledgeRows.reduce((n, k) => n + (k.plan?.candidateStatistics?.validatedEdges || 0), 0),
     rejectedPairs: 0,
-    approvedPairQuestions: knowledgeRows.reduce((n, k) => n + (k.plan?.candidateStatistics?.pairCandidates || 0) - (k.plan?.candidateStatistics?.validatedEdges || 0), 0),
+    unselectedPairs: 0,
+    approvedPairQuestions: knowledgeRows.reduce((n, k) => n + (k.pairVerdicts || []).filter((v) => v.selectedForGraph && v.pairwiseQuestionWorthy).length, 0),
     candidateIntegrationGroups: knowledgeRows.reduce((n, k) => n + (k.plan?.candidateStatistics?.multiGroupCandidates || 0), 0),
     approvedIntegrationGroups: knowledgeRows.reduce((n, k) => n + (k.plan?.candidateStatistics?.approvedGroups || 0), 0),
     rejectedIntegrationGroups: knowledgeRows.reduce((n, k) => n + (k.plan?.candidateStatistics?.multiGroupCandidates || 0) - (k.plan?.candidateStatistics?.approvedGroups || 0), 0),
   };
-  relationStats.rejectedPairs = relationStats.candidatePairs - relationStats.validatedPairs;
-  relationStats.approvedPairQuestions = knowledgeRows.reduce((n, k) => n + (k.pairVerdicts || []).filter((v) => v.pairwiseQuestionWorthy).length, 0);
+  relationStats.rejectedPairs = Math.max(0, relationStats.candidatePairs - relationStats.llmAcceptedPairs);
+  relationStats.unselectedPairs = Math.max(0, relationStats.llmAcceptedPairs - relationStats.selectedPairs);
   const fullStats = buildStats({ questions: rows, gaPairNames: perspectiveNames, sampleSummary, planStats: relationStats });
   fullStats.tokens = { ...tokens, byStage: { ...tokens.byStage }, byChunk: tokensByChunk };
   const writeJsonl = (file, list) => fs.writeFileSync(file, list.map((r) => JSON.stringify(r)).join("\n") + (list.length ? "\n" : ""), "utf8");

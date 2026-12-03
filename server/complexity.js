@@ -117,60 +117,60 @@ function jaccard(a, b) {
 }
 
 function generatePairwiseCandidates(inventory, assessment, settings = {}) {
-  const cfg = settings.pipeline?.relationshipAnalysis || {};
+  // Step 3 只做客观召回/排序，不调用 LLM。
+  // 规则：
+  //   1) 对全部非 exclude 知识点做真正穷举（不设 12 节点门槛、不做 top-neighbor 截断）；
+  //   2) 对每一对计算确定性候选分；
+  //   3) 按分数保留最多 知识点总数 × 4 个候选对，交给 Step 4 的 LLM 再筛选。
   const nodes = inventory.points.filter((p) => assessment.byId.get(p.id) && assessment.byId.get(p.id).relationshipRole !== "exclude");
-  const nodeById = new Map(nodes.map((p) => [p.id, p]));
-  const eligibleCount = nodes.length;
-  const maxNeighbors = Math.max(1, Math.min(20, Number(cfg.maxNeighborsPerTarget) || 6));
-  const maxPairs = Math.max(1, Math.min(80, Number(cfg.maxPairCandidates) || 80));
+  const nPoints = inventory.points.length; // 上限按全部知识点数计算（含 exclude，避免排除节点改变预算）
+  const maxCandidates = Math.max(0, nPoints * 4);
+  if (!nodes.length || !maxCandidates) return [];
+
+  const explicitPairs = new Set(inventory.relations
+    .filter((r) => nodes.some((p) => p.id === r.source) && nodes.some((p) => p.id === r.target) && r.source !== r.target)
+    .map((r) => stablePairId(r.source, r.target)));
+
   const anchor = new Map(nodes.map((p) => [p.id, anchorSets(p)]));
   const tokens = new Map(nodes.map((p) => [p.id, tokenSet(`${p.proposition} ${(p.keyEntities || []).join(" ")}`)]));
-  const candidates = new Map();
-  const add = (a, b, source, score) => {
-    if (!nodeById.has(a) || !nodeById.has(b) || a === b) return;
-    const id = stablePairId(a, b);
-    const c = candidates.get(id) || {
-      candidateId: id,
-      targets: [a, b].sort(),
-      candidateSources: [],
-      candidateScore: 0,
-      pairwiseQuestionEligible: false,
-    };
-    if (!c.candidateSources.includes(source)) c.candidateSources.push(source);
-    c.candidateScore = Math.max(c.candidateScore, Math.min(1, score));
-    candidates.set(id, c);
-  };
-  for (const r of inventory.relations) {
-    if (nodeById.has(r.source) && nodeById.has(r.target)) add(r.source, r.target, "stage1_relation", 1);
-  }
-  if (eligibleCount <= 12) {
-    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) add(nodes[i].id, nodes[j].id, "exhaustive_small_inventory", 0.5);
-  } else {
-    for (let i = 0; i < nodes.length; i++) {
+  const list = [];
+
+  for (let i = 0; i < nodes.length; i++) {
+    for (let j = i + 1; j < nodes.length; j++) {
       const a = nodes[i];
-      const scored = [];
-      for (let j = 0; j < nodes.length; j++) {
-        if (i === j) continue;
-        const b = nodes[j];
-        const shared = [...anchor.get(a.id)].filter((x) => anchor.get(b.id).has(x));
-        const lex = jaccard(tokens.get(a.id), tokens.get(b.id));
-        if (shared.length) add(a.id, b.id, "shared_scientific_anchor", 0.55 + Math.min(0.3, shared.length * 0.1));
-        if (lex >= 0.12) add(a.id, b.id, "lexical_similarity", 0.2 + lex * 0.5);
-        scored.push({ id: b.id, score: (shared.length ? 0.55 + shared.length * 0.1 : 0) + lex });
-      }
-      scored.sort((x, y) => y.score - x.score || x.id.localeCompare(y.id));
-      for (const x of scored.slice(0, maxNeighbors)) if (x.score > 0) add(a.id, x.id, "top_neighbor", x.score);
+      const b = nodes[j];
+      const candidateId = stablePairId(a.id, b.id);
+      const explicit = explicitPairs.has(candidateId);
+      const shared = [...anchor.get(a.id)].filter((x) => anchor.get(b.id).has(x));
+      const lex = jaccard(tokens.get(a.id), tokens.get(b.id));
+      const anchorScore = shared.length ? 0.55 + Math.min(0.3, shared.length * 0.1) : 0;
+      const lexicalScore = lex >= 0.12 ? 0.2 + 0.5 * lex : 0;
+      // 显式关系优先；否则科学锚点为主、词法相似度只做小幅加权。
+      const score = explicit ? 1 : Math.min(0.95, anchorScore + 0.35 * lexicalScore);
+      const sources = ["exhaustive_pair"];
+      if (explicit) sources.push("stage1_relation");
+      if (shared.length) sources.push("shared_scientific_anchor");
+      if (lexicalScore) sources.push("lexical_similarity");
+      list.push({
+        candidateId,
+        targets: [a.id, b.id].sort(),
+        candidateSources: sources,
+        candidateScore: Math.round(score * 10000) / 10000,
+        scoreComponents: {
+          explicit: explicit ? 1 : 0,
+          anchor: Math.round(anchorScore * 10000) / 10000,
+          lexical: Math.round(lexicalScore * 10000) / 10000,
+          sharedAnchors: shared.slice(0, 12),
+          lexicalJaccard: Math.round(lex * 10000) / 10000,
+        },
+        pairwiseQuestionEligible: [a.id, b.id].every((id) => assessment.byId.get(id).individualQuestionEligible),
+      });
     }
   }
-  const list = [...candidates.values()]
-    .filter((c) => c.targets.every((id) => nodeById.has(id)))
-    .map((c) => ({
-      ...c,
-      pairwiseQuestionEligible: c.targets.every((id) => assessment.byId.get(id).individualQuestionEligible),
-    }))
-    .sort((a, b) => b.candidateScore - a.candidateScore || a.candidateId.localeCompare(b.candidateId))
-    .slice(0, maxPairs);
-  return list;
+
+  return list
+    .sort((x, y) => y.candidateScore - x.candidateScore || x.candidateId.localeCompare(y.candidateId))
+    .slice(0, maxCandidates);
 }
 
 function evidenceOk(list, text) {
@@ -205,6 +205,7 @@ function normalizePairwiseVerdicts(parsed, candidates, inventory, assessment, { 
     out.push({
       candidateId: id,
       targets,
+      candidateScore: Number(c.candidateScore) || 0,
       relationExists: exists,
       relationType: exists ? type : null,
       direction: exists ? direction : null,
@@ -221,9 +222,20 @@ function normalizePairwiseVerdicts(parsed, candidates, inventory, assessment, { 
   return out;
 }
 
+function selectTopPairVerdicts(verdicts, maxSelected) {
+  // Step 4 的 LLM 判定之后再做一次全局预算收敛：
+  // 只保留 relation_exists && graph_eligible 的候选，按 LLM value + Step3 客观分排序，最多 2N。
+  const rank = { high: 3, medium: 2, low: 1 };
+  const accepted = (verdicts || [])
+    .filter((v) => v.relationExists && v.graphEligible)
+    .sort((a, b) => (rank[b.value] || 0) - (rank[a.value] || 0) || (b.candidateScore || 0) - (a.candidateScore || 0) || a.candidateId.localeCompare(b.candidateId));
+  const selected = new Set(accepted.slice(0, Math.max(0, maxSelected)).map((v) => v.candidateId));
+  return (verdicts || []).map((v) => ({ ...v, selectedForGraph: v.graphEligible && selected.has(v.candidateId) }));
+}
+
 function buildRelationshipGraph(inventory, verdicts, assessment) {
   const pointById = new Map(inventory.points.map((p) => [p.id, p]));
-  const edges = verdicts.filter((v) => v.relationExists && v.graphEligible && v.targets.every((t) => pointById.has(t))).map((v) => ({
+  const edges = verdicts.filter((v) => v.relationExists && v.graphEligible && v.selectedForGraph !== false && v.targets.every((t) => pointById.has(t))).map((v) => ({
     relationId: stableEdgeId(v.targets[0], v.targets[1]),
     candidateId: v.candidateId,
     targets: v.targets,
@@ -326,7 +338,7 @@ function normalizeIntegrationVerdicts(parsed, candidates, graph, inventory, { te
 
 function buildPlans(inventory, assessment, verdicts, groups) {
   const individual = assessment.individualTargets.map((id) => ({ planId: `I-${id}`, targetId: id }));
-  const pairwise = verdicts.filter((v) => v.relationExists && v.pairwiseQuestionWorthy).map((v) => ({
+  const pairwise = verdicts.filter((v) => v.relationExists && v.pairwiseQuestionWorthy && v.selectedForGraph !== false).map((v) => ({
     planId: v.candidateId,
     targets: v.targets,
     relationId: stableEdgeId(v.targets[0], v.targets[1]),
@@ -447,7 +459,9 @@ async function runComplexityStagesForChunk({
     // Step 3 deterministic screening
     const pairCandidates = generatePairwiseCandidates(inventory, assessment, settings);
     status.pair_candidate_screening = "completed";
-    log(`  块 ${chunk.index} Step 3 完成：${pairCandidates.length} 个候选对`);
+    const relationNodeCount = inventory.points.filter((p) => assessment.byId.get(p.id) && assessment.byId.get(p.id).relationshipRole !== "exclude").length;
+    const allPairCount = relationNodeCount * (relationNodeCount - 1) / 2;
+    log(`  块 ${chunk.index} Step 3 完成：${relationNodeCount} 个关系节点，穷举 ${allPairCount} 对，按客观分保留 ${pairCandidates.length} 个候选对（上限 ${inventory.points.length * 4}）`);
 
     // Prioritize Level 1 before relationship LLM calls under local concurrency.
     const individual = await individualPromise;
@@ -466,6 +480,7 @@ async function runComplexityStagesForChunk({
           inventory: jsonBlock({ chunk_overview: inventory.overview, knowledge_inventory: inventory.points, knowledge_relations: inventory.relations }),
           assessments: jsonBlock(assessment.assessments),
           candidate_pairs: jsonBlock(batches[bi]),
+          max_selected: inventory.points.length * 2,
         }) + "\n\nKeep JSON compact; each reason <= 25 words. Return valid JSON only.";
         prompts.pairValidation = p4;
         let done = false;
@@ -481,10 +496,15 @@ async function runComplexityStagesForChunk({
         }
       }
       status.pair_validation = failedBatches ? "partial" : "completed";
-      log(`  块 ${chunk.index} Step 4 完成：${pairVerdicts.filter((v) => v.graphEligible).length} 条图边，${pairVerdicts.filter((v) => v.pairwiseQuestionWorthy).length} 个可成对问题（失败批次 ${failedBatches}）`);
     } else {
       status.pair_validation = "completed";
     }
+    // Step 4 的第二次“筛选”：LLM 判定通过的候选对，按 value + Step3 客观分排序，最多保留 2N。
+    const maxSelectedPairs = Math.max(0, inventory.points.length * 2);
+    pairVerdicts = selectTopPairVerdicts(pairVerdicts, maxSelectedPairs);
+    const llmAcceptedPairs = pairVerdicts.filter((v) => v.relationExists && v.graphEligible).length;
+    const selectedPairs = pairVerdicts.filter((v) => v.selectedForGraph).length;
+    log(`  块 ${chunk.index} Step 4 完成：LLM 接受 ${llmAcceptedPairs} 对，保留 ${selectedPairs}/${maxSelectedPairs} 个候选对进入关系图，${pairVerdicts.filter((v) => v.selectedForGraph && v.pairwiseQuestionWorthy).length} 个可成对问题（失败批次 ${status.pair_validation === "partial" ? "有" : "0"}）`);
     const graph = buildRelationshipGraph(inventory, pairVerdicts, assessment);
 
     // Step 8 branch starts after Step 4
@@ -591,7 +611,8 @@ async function runComplexityStagesForChunk({
       individualAssessments: assessment.assessments,
       individualTargets: individualPlans,
       pairwiseCandidates: pairCandidates,
-      pairwiseRelations: pairVerdicts,
+      pairwiseRelations: pairVerdicts.filter((v) => v.selectedForGraph),
+      pairwiseRejected: pairVerdicts.filter((v) => !v.selectedForGraph),
       multiGroupCandidates: multiCandidates,
       integratedGroups: integrationVerdicts,
       candidateStatistics: {
@@ -599,6 +620,10 @@ async function runComplexityStagesForChunk({
         eligibleIndividualTargets: assessment.individualTargets.length,
         relationshipNodes: assessment.coreTargets.length + assessment.supportingTargets.length,
         pairCandidates: pairCandidates.length,
+        llmAcceptedPairs: pairVerdicts.filter((v) => v.relationExists && v.graphEligible).length,
+        selectedPairs: pairVerdicts.filter((v) => v.selectedForGraph).length,
+        pairCandidateBudget: inventory.points.length * 4,
+        selectedPairBudget: maxSelectedPairs,
         validatedEdges: graph.edges.length,
         multiGroupCandidates: multiCandidates.length,
         approvedGroups: integrationVerdicts.filter((g) => g.approved).length,
@@ -640,6 +665,7 @@ module.exports = {
   normalizeIndividualAssessment,
   generatePairwiseCandidates,
   normalizePairwiseVerdicts,
+  selectTopPairVerdicts,
   buildRelationshipGraph,
   generateMultiGroupCandidates,
   normalizeIntegrationVerdicts,
