@@ -536,12 +536,14 @@ async function runComplexityStagesForChunk({
     })();
 
     // Step 5 deterministic groups
+    // 多知识组预算：知识点数 × 1（不再使用固定 20 组）。
+    const multiGroupBudget = Math.max(1, inventory.points.length);
     const multiCandidates = generateMultiGroupCandidates(graph, {
       maxGroupSize: relCfg.maxGroupSize || 5,
-      maxGroups: relCfg.maxMultiGroups || 20,
+      maxGroups: multiGroupBudget,
     });
     status.multi_candidate_discovery = "completed";
-    log(`  块 ${chunk.index} Step 5 完成：${multiCandidates.length} 个多知识候选组`);
+    log(`  块 ${chunk.index} Step 5 完成：${multiCandidates.length} 个多知识候选组（上限 ${multiGroupBudget}）`);
 
     // Step 6 batched integration validation
     let integrationVerdicts = [];
@@ -626,6 +628,7 @@ async function runComplexityStagesForChunk({
         selectedPairBudget: maxSelectedPairs,
         validatedEdges: graph.edges.length,
         multiGroupCandidates: multiCandidates.length,
+        multiGroupBudget,
         approvedGroups: integrationVerdicts.filter((g) => g.approved).length,
       },
       branchStatus: { individual: status.individual_generation, pairwise: status.pairwise_generation, multi_knowledge: status.multi_generation },

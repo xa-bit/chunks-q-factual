@@ -407,8 +407,7 @@ function currentSettings() {
         pairBatchSize: 8,
         multiBatchSize: 4,
         maxGroupSize: 5,
-        maxMultiGroups: 20,
-      },
+        },
       generation: {
         individual: $("st-gen-individual").checked,
         pairwise: $("st-gen-pairwise").checked,

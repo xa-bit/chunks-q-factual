@@ -36,7 +36,7 @@ function buildPipelineReference({ stem, inputPath, settings, createdAt = new Dat
   lines.push(`- 生成时间 / created: ${createdAt}`);
   lines.push(`- 输入 / input: ${inputPath}`);
   lines.push(`- Pipeline: complexity-driven · Step 1 配额: 每 ${quota} 字符约 1 个知识点（引导值）`);
-  lines.push(`- 关系分析: ${rel.enabled !== false ? "启用" : "停用"} · 候选上限 ${rel.maxPairCandidates ?? 100} · 每目标邻居 ${rel.maxNeighborsPerTarget ?? 6} · 多知识组上限 ${rel.maxMultiGroups ?? 20}`);
+  lines.push(`- 关系分析: ${rel.enabled !== false ? "启用" : "停用"} · Step3 候选对上限 知识点数×4 · Step4 入图关系上限 知识点数×2 · 多知识组上限 知识点数×1`);
   lines.push(`- 生成分支: individual=${gen.individual !== false ? "on" : "off"} · pairwise=${gen.pairwise !== false ? "on" : "off"} · multi=${gen.multiKnowledge !== false ? "on" : "off"} · concurrency=${gen.maxConcurrency ?? 1}`);
   lines.push("");
   lines.push("> 本文件只包含流程、当前 LLM 提示词与复杂度定义；不含知识清单、问题、检查结果或运行日志。Step 3/5/10 为确定性代码，不对应 LLM 提示词。");

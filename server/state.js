@@ -83,7 +83,6 @@ const DEFAULT_SETTINGS = {
       pairBatchSize: 8,
       multiBatchSize: 4,
       maxGroupSize: 5,
-      maxMultiGroups: 20,
     },
     generation: { individual: true, pairwise: true, multiKnowledge: true, maxConcurrency: 1 },
     factualFlow: {}, // 旧架构遗留键（已废弃，仅占位避免未知键告警）
