@@ -478,12 +478,15 @@ function applySettings(s) {
 }
 
 let saveTimer = null;
+function saveSettingsNow() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  return api("/api/settings", { settings: currentSettings() }).then(() => loadPromptLibrary());
+}
 function scheduleSave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    api("/api/settings", { settings: currentSettings() })
-      .then(() => loadPromptLibrary())
-      .catch(() => {});
+    saveSettingsNow().catch(() => {});
   }, 600);
 }
 
@@ -646,6 +649,16 @@ $("process-btn").addEventListener("click", async () => {
   $("process-btn").disabled = true;
   $("stop-btn").classList.remove("hidden");
   const settings = currentSettings();
+  // 模型参数输入使用 change + 600ms 防抖；用户改完 maxTokens 立刻点开始时，
+  // 必须先把设置同步到服务端，否则本次 /api/process 仍会使用内存里的旧 maxTokens。
+  try {
+    await saveSettingsNow();
+  } catch (e) {
+    running = false;
+    updateProcessBtn();
+    $("stop-btn").classList.add("hidden");
+    return alert("保存模型设置失败，未启动任务：" + e.message);
+  }
   const interval = Math.max(0, settings.intervalSec || 0);
   let ok = 0;
   let fail = 0;

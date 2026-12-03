@@ -64,7 +64,16 @@ async function chatCompletion(cfg, prompt, { timeoutMs = 600000, retries = 1, sy
         if (res.status === 404 || res.status === 405) continue; // 换下一个 URL 形态
         if (!res.ok) throw new Error(`HTTP ${res.status}: ${clip(res.text, 150)}`);
         const fr = res.json && res.json.choices && res.json.choices[0] && res.json.choices[0].finish_reason;
-        if (fr === "length") throw new Error(`模型输出 token 用尽（finish_reason=length），请减小批次或增大 maxTokens: ${clip(res.text, 150)}`);
+        if (fr === "length") {
+          const u = res.json && res.json.usage || {};
+          const reasoning = u.completion_tokens_details && u.completion_tokens_details.reasoning_tokens;
+          throw new Error(
+            `模型输出 token 用尽（finish_reason=length）: max_tokens=${cfg.maxTokens ?? 2048}` +
+            ` · completion_tokens=${u.completion_tokens ?? "?"}` +
+            (reasoning != null ? ` · reasoning_tokens=${reasoning}` : "") +
+            ` · 建议减小批次或增大 maxTokens: ${clip(res.text, 150)}`
+          );
+        }
         const content = extractContent(res.json);
         if (!content) throw new Error(`空响应: ${clip(res.text, 150)}`);
         if (tokens || onUsage) {

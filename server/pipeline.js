@@ -556,7 +556,7 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
 
   // 1. 模型服务预检：服务未启动/已僵死/显存被 ctx 池占满时，用明确报错拦住队列。
   if (!settings.pipeline.questionGen.enabled) throw new Error("questionGen 阶段被禁用：没有问题来源");
-  log(`模型服务预检：${qModel.endpoint} …`);
+  log(`模型服务预检：${qModel.endpoint}（model=${qModel.modelName || qModel.modelId || "?"} · maxTokens=${qModel.maxTokens ?? "默认"}）…`);
   const probe = await preflightModel(qModel, { signal });
   if (!probe.ok) {
     throw new Error(
@@ -1506,6 +1506,7 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
         partial: stats.partial,
         models: {
           question: qModel.modelName,
+          questionMaxTokens: qModel.maxTokens ?? null,
           overlap: settings.pipeline.qOverlap.enabled ? overlapModel && overlapModel.modelName : null,
           judge: settings.pipeline.questionCheck.enabled ? judgeModel && judgeModel.modelName : null,
           sample: settings.pipeline.sampleCheck.enabled ? sampleModel && sampleModel.modelName : null,

@@ -403,8 +403,10 @@ async function runComplexityStagesForChunk({
     if (tokens) recordUsage(tokens, stage, u, fr);
   };
   const call = async (prompt, key, stageName, estimateOut) => gate(async () => {
+    const maxTokens = stageMaxTokens(model, estimateOut);
+    log(`  ${stageName}: max_tokens=${maxTokens}`);
     try {
-      return await chatCompletion({ ...model, maxTokens: stageMaxTokens(model, estimateOut) }, prompt, {
+      return await chatCompletion({ ...model, maxTokens }, prompt, {
         timeoutMs: 600000, retries: 0, signal, tokens, stage: stageName,
         onUsage: usageFor(stageName, key),
       });
