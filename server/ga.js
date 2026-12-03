@@ -1,33 +1,77 @@
 "use strict";
 
 /**
- * chunks-q 内置 GA 定义库与分配逻辑（自 md-q/structure.js 迁出的问题侧部分）。
+ * chunks-q 问题视角定义库（GA refactoring：GA = question perspective，不再是独立生成器）。
  *
- * factual 专版：所有块使用同一套非数学 GA（factualFlow.gaNames）+ 数学轨道按内容触发，
- * 不做角色差异化分配（research 的角色→GA 表在 chunks-q 项目中）。
+ * 旧架构（chunk → 多个 GA pair 各自扫描全文生成问题 → 重合度自查）已移除；
+ * 新架构（Stage 1 知识提取 → Stage 2 视角规划 → Stage 3 问题生成）由视角规划
+ * 动态选择视角，本模块只提供三个统一视角的定义与解析：
+ *
+ *   descriptive  描述与概念（Descriptive and Conceptual）—— 取代旧 fact
+ *   relational   关系与解释（Relational and Explanatory）—— 吸收旧 relation + formula
+ *   integrative  整合与综合（Integrative and Synthetic）—— 取代旧 synthesize
+ *
+ * GA 标签保留在最终问题行（gaPair 字段镜像 primary perspective），用于分类/筛选/分析。
  */
 
-/** 非数学轨道（按 chunk 角色固定分配） */
-const NON_MATH_GA_DEFS = [
-  { name: "fact", track: "non-math", prompt: "Facts & definitions: facts, numbers, units, definitions, and terminology explicitly stated in the text." },
-  { name: "gap", track: "non-math", prompt: "Background & gap: research background, prior work, gaps, motivation, objectives, and hypotheses." },
-  { name: "method", track: "non-math", prompt: "Methods & procedures: data, experimental design, steps, metrics, and validation." },
-  { name: "relation", track: "non-math", prompt: "Results & relations: trends, distributions, variable relationships, comparisons, anomalies, and sensitivity." },
-  { name: "synthesize", track: "non-math", prompt: "Synthesis & significance: aims, contributions, conclusions, implications, applications, and future work." },
-  { name: "critique", track: "non-math", prompt: "Mechanism & critique: causal mechanisms, explanations, comparison with literature, strengths and weaknesses, and limitations." },
+/** 三视角定义（prompt 为视角指令，注入 Stage 2 规划提示词与 Stage 3 生成提示词） */
+const PERSPECTIVES = [
+  {
+    name: "descriptive",
+    label: "描述与概念（Descriptive and Conceptual）",
+    prompt: `Test what a scientific phenomenon, concept, process, model, or quantity IS and what its defining characteristics are.
+
+Ask about:
+- Definitions and conceptual meaning.
+- Scientific characteristics and classifications.
+- Conceptual descriptions of processes, models, or structures.
+- Important empirical facts explicitly established by the supplied text.
+- Quantitative facts when their scientific meaning is worth testing.
+
+This perspective may also cover basic mathematical or model interpretation when the primary objective is understanding what a quantity or model represents rather than reasoning about a relationship.
+
+Do not generate questions that merely copy isolated textual details without independent scientific value.`,
+  },
+  {
+    name: "relational",
+    label: "关系与解释（Relational and Explanatory）",
+    prompt: `Test HOW and WHY scientific quantities, processes, and phenomena are related.
+
+Ask about:
+- Relationships, dependencies, and trends explicitly established by the supplied text.
+- Mechanisms and cause-and-effect relationships when supported by the supplied text.
+- Comparisons and contrasts.
+- Predictions based on established relationships.
+- Quantitative relationships and formula interpretation: a formula should be tested when its mathematical structure, parameter roles, quantitative implications, assumptions, or applicability provide meaningful scientific knowledge.
+- Model assumptions, applicability conditions, and limitations.
+
+Do not generate questions that merely ask what a symbol represents or how many parameters a formula contains.
+
+Strictly distinguish association, correlation, and causation. Every relationship, mechanism, or quantitative claim must be explicitly supported by the supplied text.`,
+  },
+  {
+    name: "integrative",
+    label: "整合与综合（Integrative and Synthetic）",
+    prompt: `Test scientific understanding that requires COMBINING multiple related knowledge targets.
+
+Ask about:
+- Multi-mechanism interpretation of one phenomenon.
+- Cross-process synthesis.
+- Connections between individual-level and system-level behavior.
+- Integration of theoretical principles and empirical findings.
+- Integrated explanations of scientific patterns.
+- Multi-step scientific reasoning chains.
+
+A synthesis question must integrate at least two distinct knowledge targets, and the integration must be necessary to answer the question — not decorative.
+
+Do not generate questions that merely mention two facts in the same sentence, combine independently answerable items into a list, or wrap a simple relation as synthesis.`,
+  },
 ];
 
-/** 数学轨道（全文扫描触发，不绑定章节；相互严格正交） */
-const MATH_GA_DEFS = [
-  { name: "formula", track: "math", prompt: "Formula structure: what each equation states, symbol definitions, dimensional consistency, applicability, and mathematical properties. Ask what a formula IS, not how it is derived." },
-  { name: "derive", track: "math", prompt: "Derivation provenance & theorem selection: which known relation, theorem, parameterization, or earlier result each step relies on, under which assumptions it is substituted, and when that substitution is valid. Ask WHICH existing result is used and why it applies — not how to do the algebra." },
-  { name: "limit", track: "math", prompt: "Regime & scaling behavior: in which parameter regime the relation takes its limiting form (e.g., geostrophic limit, low Rossby number), what scaling law emerges, and how constants are determined — a physics judgment about regimes, not a mathematical trick." },
-  { name: "assumption", track: "math", prompt: "Formal applicability conditions: the concrete parameter ranges, failure regimes, and validity windows under which a relation or derivation holds or breaks. Ask for the FORMAL conditions, not a generic list of assumptions." },
-  { name: "definition", track: "math", prompt: "Mathematical definitions: mathematical definitions, value ranges, and constraints of variables, parameters, and operators. Ask what a mathematical object IS defined to be." },
-];
+const PERSPECTIVE_NAMES = new Set(PERSPECTIVES.map((p) => p.name));
 
-const BUILTIN_GA_DEFS = [...NON_MATH_GA_DEFS, ...MATH_GA_DEFS];
-const MATH_GA_NAMES = new Set(MATH_GA_DEFS.map((g) => g.name));
+/** 主视角中文名（日志与浏览用） */
+const PERSPECTIVE_LABELS = Object.fromEntries(PERSPECTIVES.map((p) => [p.name, p.label]));
 
 /** 角色（中文说明，日志与浏览用） */
 const ROLE_LABELS = {
@@ -50,118 +94,63 @@ const ROLE_LABELS_EN = {
   captions: "Captions (skipped, kept as reference target)",
   other: "Body sections",
 };
-/** GA 名 → 轨道（chunks.jsonl 行缺 track 时的兜底判断） */
-function trackOf(name) {
-  return MATH_GA_NAMES.has(String(name || "")) ? "math" : "non-math";
+
+/**
+ * 视角名称解析：settings.perspectives 为覆盖层（改指令/停用），未列出的名称回退内置定义。
+ * 显式 enabled=false 返回 null（该视角被停用，Stage 2 规划不得推荐它）。
+ */
+function resolvePerspectiveDef(name, settings) {
+  const custom = (settings?.perspectives || []).find((p) => p && p.name === name);
+  if (custom && custom.enabled === false) return null;
+  const builtin = PERSPECTIVES.find((p) => p.name === name);
+  if (!builtin) return null;
+  return { name, prompt: (custom && custom.prompt) || builtin.prompt, label: builtin.label };
 }
 
-// ---------------------------------------------------------------------------
-// 数学轨道触发器（全文扫描，触发即启用；不绑定章节）
-// ---------------------------------------------------------------------------
-
-/** 公式结构：display 公式计数（独立判定） */
-function countDisplayFormulas(text) {
-  const s = String(text || "");
-  const dollars = (s.match(/\$\$[\s\S]*?\$\$/g) || []).length;
-  const envs = (s.match(/\\begin\{(equation|align|gather|eqnarray|multline)\*?\}/g) || []).length;
-  const brackets = (s.match(/\\\[[\s\S]*?\\\]/g) || []).length;
-  return dollars + envs + brackets;
+/** 全部启用的视角定义（按内置顺序；供 Stage 2 提示词与提示词库使用） */
+function enabledPerspectives(settings) {
+  return PERSPECTIVES.map((p) => resolvePerspectiveDef(p.name, settings)).filter(Boolean);
 }
 
-/** 含 ≥2 个符号（字母）的行内公式实例数 */
-function countSymbolInlineMath(text) {
-  return (String(text || "").match(/\$[^$\n]{3,}\$/g) || []).filter((m) => (m.match(/[A-Za-z]/g) || []).length >= 2).length;
+/** 视角清单块（注入 Stage 2 规划提示词：编号 + 名称 + 指令全文） */
+function perspectivesBlock(settings) {
+  return enabledPerspectives(settings)
+    .map((p, i) => `${i + 1}. "${p.name}" — ${p.label}\n   ${p.prompt}`)
+    .join("\n\n");
 }
 
-/** 数学轨道触发条件（每 GA 独立；命中即启用对应数学 GA） */
-const MATH_TRIGGER_RES = {
-  derive: /\b(?:deriv\w*|substitut\w+|simplif\w+|rearrang\w+|combining)\b/gi,
-  limit: /(→|\b(?:limits?|limiting|asymptotic\w*|tends? to|scal(?:e|es|ed|ing)|in the limit|for large|for small|power laws?)\b)/gi,
-  assumption: /\b(?:assum\w*|given that|under the condition|neglect\w*|ignored?\b|approximat\w*|valid for|holds when)\b/gi,
-  definition: /(?:defined as|is called|denotes|represents|refers to|where\s+\$?[A-Za-z][A-Za-z0-9_{}^]*\$?\s+is)/gi,
+/**
+ * 历史 GA 兼容映射（仅用于旧记录的展示/说明，不参与新管线生成，也绝不回写历史数据）：
+ * fact→descriptive、relation/formula→relational、synthesize→integrative。
+ */
+const LEGACY_GA_MAPPING = {
+  fact: "descriptive",
+  relation: "relational",
+  synthesize: "integrative",
+  formula: "relational",
 };
 
-/** 公式结构触发：display 公式、结构短语，或 ≥2 个含多符号的行内公式 */
-function formulaTriggered(text) {
-  const s = String(text || "");
-  return (
-    countDisplayFormulas(s) >= 1 ||
-    /(?:defined as|expressed as|given by)/i.test(s) ||
-    countSymbolInlineMath(s) >= 2
-  );
-}
-
-/** 扫描一个 chunk，返回触发的数学 GA 名列表（顺序同 MATH_GA_DEFS） */
-function detectMathGas(content) {
-  const text = String(content || "");
-  const hit = new Set();
-  if (formulaTriggered(text)) hit.add("formula");
-  for (const [name, re] of Object.entries(MATH_TRIGGER_RES)) {
-    re.lastIndex = 0;
-    if (re.test(text)) hit.add(name);
-  }
-  return MATH_GA_DEFS.map((g) => g.name).filter((n) => hit.has(n));
-}
-
-// ---------------------------------------------------------------------------
-// 块级双轨 GA 分配
-// ---------------------------------------------------------------------------
-
 /**
- * GA 名称解析：settings.gaPairs 为覆盖层（改指令/停用），未列出的名称回退内置定义。
- * 显式 enabled=false 返回 null（该 GA 被停用）。
+ * 问题行 track 推导（多轮追问选链沿用旧 math 轨语义）：
+ * 问题引用的知识目标中存在 formula_based / quantitative 的定量地位 → math，否则 non-math。
  */
-function resolveGaDef(name, settings) {
-  const custom = (settings?.gaPairs || []).find((p) => p && p.name === name);
-  if (custom && custom.enabled === false) return null;
-  const builtin = BUILTIN_GA_DEFS.find((p) => p.name === name);
-  return { name, prompt: (custom && custom.prompt) || (builtin && builtin.prompt) || "", track: builtin ? builtin.track : "non-math" };
-}
-
-/** 名称列表 → GA 定义列表（去重、停用剔除、补 track；保持传入顺序，非数学在前由调用方保证） */
-function resolveGasList(names, settings) {
-  const defs = [];
-  const seen = new Set();
-  for (const n of names) {
-    if (seen.has(n)) continue;
-    const def = resolveGaDef(n, settings);
-    if (!def) continue;
-    seen.add(n);
-    defs.push({ name: def.name, prompt: def.prompt, track: MATH_GA_NAMES.has(n) ? "math" : "non-math" });
+function trackForKnowledgeTargets(pointsById, targetIds) {
+  for (const id of targetIds || []) {
+    const kp = pointsById.get(id);
+    if (kp && (kp.quantitativeStatus === "formula_based" || kp.quantitativeStatus === "quantitative")) return "math";
   }
-  return defs;
-}
-
-/** factual 流程的默认统一 GA（非数学轨道；可在 settings.pipeline.factualFlow.gaNames 覆盖） */
-const FACTUAL_DEFAULT_GAS = ["fact", "relation"];
-
-/**
- * factual 流程的块级 GA 分配：所有块使用同一套非数学 GA（settings.pipeline.factualFlow.gaNames，
- * 缺省 fact+relation），数学轨道仍按内容触发（可经 mathTrack 关闭）——与角色无关。
- */
-function assignGasFactual(content, settings, opts = {}) {
-  const mathOn = opts.mathTrack !== false;
-  let names = (opts.gaNames || settings?.pipeline?.factualFlow?.gaNames || FACTUAL_DEFAULT_GAS).map((n) => String(n).trim()).filter(Boolean);
-  names = names.length ? names : FACTUAL_DEFAULT_GAS;
-  const mathNames = mathOn ? detectMathGas(content) : [];
-  return resolveGasList([...names, ...mathNames], settings);
+  return "non-math";
 }
 
 module.exports = {
-  NON_MATH_GA_DEFS,
-  MATH_GA_DEFS,
-  BUILTIN_GA_DEFS,
-  MATH_GA_NAMES,
+  PERSPECTIVES,
+  PERSPECTIVE_NAMES,
+  PERSPECTIVE_LABELS,
   ROLE_LABELS,
   ROLE_LABELS_EN,
-  FACTUAL_DEFAULT_GAS,
-  trackOf,
-  countDisplayFormulas,
-  countSymbolInlineMath,
-  MATH_TRIGGER_RES,
-  formulaTriggered,
-  detectMathGas,
-  resolveGaDef,
-  resolveGasList,
-  assignGasFactual,
+  LEGACY_GA_MAPPING,
+  resolvePerspectiveDef,
+  enabledPerspectives,
+  perspectivesBlock,
+  trackForKnowledgeTargets,
 };

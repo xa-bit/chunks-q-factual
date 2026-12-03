@@ -6,11 +6,12 @@
  * - 提供 web/ 交互页面
  * - 扫描文献库（期刊/卷/文献）找上游 md-chunks 产物 <stem>-chunks/<stem>-chunks.jsonl，
  *   或文件模式指定多个 -chunks.jsonl
- * - 逐篇执行：GA 分配（角色 + 数学触发）→ 逐块 × GA 问题生成（LLM 直连）→ 重合度自查
- *   → Q 检查 → 抽样对比 → 落盘 <stem>-q/
+ * - 逐篇执行知识驱动管线：Stage 1 知识提取（字符→知识点配额）→ Stage 2 视角规划
+ *   （三视角动态选择）→ Stage 3 问题生成 → Stage 4 人工审阅（默认不自动跑重合度检查）
+ *   → 落盘 <stem>-q/
  * - 设置持久化 server/state.json
  *
- * 启动: npm start，然后浏览器打开 http://localhost:3217
+ * 启动: npm start，然后浏览器打开 http://localhost:3218
  */
 
 const http = require("http");
@@ -20,9 +21,8 @@ const { execFile } = require("child_process");
 
 const { processDocument, loadQuestionRows } = require("./pipeline");
 const { scanRoot, scanFiles, outputPaths } = require("./scanner");
-const { buildAiVerifyPrompt } = require("./aiprompt");
-const { loadChunksFile, groupQuestionsByChunk, writeReviewFile, loadPartsQuestions } = require("./review");
-const { loadState, saveState, DEFAULT_GA_PAIRS, MODEL_PROVIDERS, DEFAULT_SETTINGS } = require("./state");
+const { loadChunksFile, groupQuestionsByChunk, loadPartsQuestions } = require("./review");
+const { loadState, saveState, DEFAULT_PERSPECTIVES, MODEL_PROVIDERS, DEFAULT_SETTINGS } = require("./state");
 const { testModel, listModels } = require("./llm");
 
 const PORT = Number(process.env.PORT) || 3218;
@@ -140,13 +140,13 @@ function flowDescription(settings) {
   const sc = settings.pipeline.sampleCheck || {};
   return [
     `① 输入：次级扫描文件夹中成对的 <stem>-chunks.md + <stem>-chunks.jsonl（本工具不切分）；产物默认落盘在 chunks 所在文件夹`,
-    `② GA 分配：factual 教材流程——所有块统一非数学 GA [${(settings.pipeline.factualFlow?.gaNames || []).join(", ")}] + 数学触发（mathTrack: ${settings.pipeline.mathTrack?.enabled !== false ? "开" : "关"}）；gaPairs 可覆盖指令/停用`,
-    `③ 问题生成：逐块 × 该块 GA；每 ${t.questionGenerationLength} 字符 1 问各 GA 均分；每问绑定 evidence（验证→回定位→丢弃）`,
-    `④ 前提附录：appendToChunk ${d.appendToChunk !== false ? "开" : "关"}（前提包随 chunks.jsonl 到达，附加进 chunkContent 供 q-a 自含上下文）`,
-    `⑤ 重合度自查：${on(qo.enabled)}（阈值 ${qo.threshold}%；跨轨去重保数学轨）`,
-    `⑥ Q 检查：${on(qc.enabled)}（judge 打分阈值 ${qc.threshold}，批 ${qc.batchSize}）`,
+    `② Stage 1 知识提取：每 ${t.knowledgePointLength} 字符约 1 个知识点（引导配额，可少可多）；产出知识清单（知识命题/类型/价值/定量地位 + 关系）`,
+    `③ Stage 2 视角规划：对每个知识目标在三个统一视角（descriptive 描述与概念 / relational 关系与解释 / integrative 整合与综合）中动态选择，低价值目标直接排除；不逐块分配、不全部触发`,
+    `④ Stage 3 问题生成：只执行被推荐的规划项；问题自包含、来源忠实；evidence 由代码按问题关键词自动回定位（匹配不到为 null，问题保留）；格式自查：规则（来源指向表述）${settings.pipeline.formatCheck?.enabled !== false ? "+ LLM（能否脱离来源文本独立成立）" : "（LLM 轮已关）"}；Q 检查：${on(qc.enabled)}（judge 阈值 ${qc.threshold}）`,
+    `⑤ Stage 4 人工审阅：生成完成即暂停（awaiting_manual_review），在浏览区逐问接受/拒绝/编辑；重合度自查默认${qo.enabled ? "开启（非默认配置）" : "关闭"}，可随时手动运行（浏览区「只检查」）`,
+    `⑥ 前提附录：appendToChunk ${d.appendToChunk !== false ? "开" : "关"}（前提包随 chunks.jsonl 到达，附加进 chunkContent 供 q-a 自含上下文）`,
     `⑦ 抽样对比：${on(sc.enabled)}（judge 抽 ${sc.sampleChunks} 块生成参考问题对比，只记录不剔除）`,
-    `⑧ 产物（与 -chunks.jsonl 同目录）：-q.jsonl（q-a 契约）/ -q-all / -q-stats / -q-review.md / -q-prompts-preview.md / -q-refs（转发）/ -q-meta`,
+    `⑧ 产物（-chunks.jsonl 旁的 <stem>-q/）：-q.jsonl（q-a 契约）/ -q-all / -q-knowledge.jsonl（Stage 1 知识清单）/ -q-plan.jsonl（Stage 2 视角规划）/ -q-stats / -q-review.md / -q-audit.md（三阶段提示词+逐问判定链）/ -q-audit.json / -q-self-check-correction.md / -q-status.md / -q-cross-chunk-check.md / -q-within-chunk-check.md / -q-prompts-preview.md / -q-refs（转发）/ -q-meta（含 workflow 工作流状态）`,
   ];
 }
 
@@ -159,15 +159,14 @@ async function handleApi(req, res, pathname, body) {
       language: state.settings.language,
       providers: MODEL_PROVIDERS,
       defaults: {
-        questionGenerationLength: DEFAULT_SETTINGS.taskConfig.questionGenerationLength,
-        promptEn: DEFAULT_SETTINGS.prompts.en,
-        gaPairs: DEFAULT_GA_PAIRS,
+        knowledgePointLength: DEFAULT_SETTINGS.taskConfig.knowledgePointLength,
+        perspectives: DEFAULT_PERSPECTIVES,
       },
     });
   }
 
   if (pathname === "/api/about") {
-    const { NON_MATH_GA_DEFS, MATH_GA_DEFS } = require("./ga");
+    const { PERSPECTIVES } = require("./ga");
     return sendJson(res, 200, {
       ok: true,
       name: "chunks-q-factual",
@@ -175,8 +174,8 @@ async function handleApi(req, res, pathname, body) {
       files: scanProjectFiles(),
       flow: flowDescription(state.settings),
       ga: {
-        nonMath: NON_MATH_GA_DEFS.map((g) => g.name),
-        math: MATH_GA_DEFS.map((g) => g.name),
+        perspectives: PERSPECTIVES.map((p) => p.name),
+        note: "GA = question perspective；Stage 2 视角规划动态选择，不再逐块分配",
       },
     });
   }
@@ -201,8 +200,8 @@ async function handleApi(req, res, pathname, body) {
         .filter(Boolean);
       const outputDir = String(body.outputDir || "").trim();
       if (!files.length) return sendJson(res, 400, { error: "请提供至少一个 -chunks.jsonl 路径" });
-      // 输出目录可省：默认为各 -chunks.jsonl 所在文件夹（与 -chunks.md 成对的那一层）
-      const absOut = path.isAbsolute(outputDir) ? outputDir : path.join(ROOT, outputDir);
+      // 输出目录可省：默认为各 -chunks.jsonl 所在文件夹下的 <stem>-q/ 子文件夹（不能把空串拼成项目根目录）
+      const absOut = outputDir ? (path.isAbsolute(outputDir) ? outputDir : path.join(ROOT, outputDir)) : "";
       entries = scanFiles(files.map((f) => (path.isAbsolute(f) ? f : path.join(ROOT, f))), absOut);
     } else {
       const root = String(body.root || "").trim();
@@ -226,11 +225,72 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 200, summary);
   }
 
+  // 列出 -chunks.jsonl 的块结构（供前端勾选只处理部分 chunks；默认全不勾选 = 全部）
+  if (pathname === "/api/chunks") {
+    const inputPath = String(body.inputPath || "").trim();
+    if (!inputPath || !fs.existsSync(inputPath)) return sendJson(res, 400, { error: "分块文件不存在: " + inputPath });
+    if (!/-chunks\.jsonl$/i.test(path.basename(inputPath))) return sendJson(res, 400, { error: "输入必须是 -chunks.jsonl" });
+    const { chunksStem } = require("./scanner");
+    const rows = loadChunksFile(inputPath);
+    if (!rows || !rows.length) return sendJson(res, 400, { error: "无法读取分块文件（需先运行 md-chunks）" });
+    return sendJson(res, 200, {
+      ok: true,
+      stem: chunksStem(inputPath),
+      total: rows.length,
+      chunks: rows.map((c) => ({
+        index: c.index,
+        summary: String(c.summary || `块${c.index}`),
+        charLen: String(c.content || "").trim().length,
+        role: c.role || "other",
+        skipGen: !!c.skipGen,
+        gas: Array.isArray(c.gas) ? c.gas.map((g) => g.name) : [],
+      })),
+    });
+  }
+
+  // 知识点数量预览：直接扫描输入文件，按「每 N 字符约 1 个知识点」的当前设置给出每块的
+  // Stage 1 提取配额（引导值；最终问题数由 Stage 2 视角规划决定；skipGen 块跳过）
+  if (pathname === "/api/quota-preview") {
+    const inputPath = String(body.inputPath || "").trim();
+    if (!inputPath || !fs.existsSync(inputPath)) return sendJson(res, 400, { error: "分块文件不存在: " + inputPath });
+    if (!/-chunks\.jsonl$/i.test(path.basename(inputPath))) return sendJson(res, 400, { error: "输入必须是 -chunks.jsonl" });
+    const n = Math.max(200, Number(state.settings.taskConfig?.knowledgePointLength) || 2000);
+    const rows = loadChunksFile(inputPath);
+    if (!rows) return sendJson(res, 400, { error: "无法读取分块文件（需先运行 md-chunks）" });
+    const chunks = rows.map((c) => {
+      const len = String(c.content || "").trim().length;
+      const skipGen = !!c.skipGen;
+      return {
+        index: c.index,
+        summary: String(c.summary || `块${c.index}`).slice(0, 40),
+        charLen: len,
+        skipGen,
+        quota: skipGen ? 0 : Math.max(1, Math.round(len / n)),
+      };
+    });
+    const gen = chunks.filter((c) => !c.skipGen);
+    const { chunksStem } = require("./scanner");
+    return sendJson(res, 200, {
+      ok: true,
+      stem: chunksStem(inputPath),
+      n,
+      quotaMode: "character-to-knowledge-point",
+      chunkCount: chunks.length,
+      generatingChunks: gen.length,
+      totalKnowledgePoints: gen.reduce((t, c) => t + c.quota, 0),
+      totalQuestions: gen.reduce((t, c) => t + c.quota, 0), // 兼容旧字段名（语义=知识点引导配额合计）
+      chunks,
+    });
+  }
+
   if (pathname === "/api/process") {
     if (busy || current) return sendJson(res, 409, { error: "已有处理任务在执行中" });
     const chunksPath = String(body.inputPath || "").trim();
     const outDir = String(body.outDir || "").trim();
     const force = body.force === true || state.settings.force;
+    const chunkIndexes = Array.isArray(body.chunkIndexes)
+      ? [...new Set(body.chunkIndexes.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0))]
+      : null;
     if (!chunksPath || !outDir) return sendJson(res, 400, { error: "缺少 inputPath（-chunks.jsonl）/ outDir" });
     if (!/-chunks\.jsonl$/i.test(path.basename(chunksPath)))
       return sendJson(res, 400, { error: "输入必须是 md-chunks 的 -chunks.jsonl；本项目产物（-q.jsonl / -q-all.jsonl）不能作为输入" });
@@ -259,7 +319,94 @@ async function handleApi(req, res, pathname, body) {
         log,
         stop: current,
         force, // 覆盖模式：true 时忽略分块缓存（-q-parts/），全部块重新生成
+        chunkIndexes: chunkIndexes && chunkIndexes.length ? chunkIndexes : null,
       });
+      result.logs = logs;
+      return sendJson(res, 200, result);
+    } catch (e) {
+      return sendJson(res, 502, { ok: false, error: e.message, logs });
+    } finally {
+      busy = false;
+      current = null;
+    }
+  }
+
+  // 独立自查纠错：对已有问题生成记录执行一次格式拒绝 → chunk+GA 整块重跑 → 再自查。
+  if (pathname === "/api/self-correct") {
+    if (busy || current) return sendJson(res, 409, { error: "已有处理任务在执行中" });
+    const inputPath = String(body.inputPath || "").trim();
+    if (!inputPath) return sendJson(res, 400, { error: "缺少 inputPath（-chunks.jsonl 路径）" });
+    if (!/-chunks\.jsonl$/i.test(path.basename(inputPath)))
+      return sendJson(res, 400, { error: "输入必须是 md-chunks 的 -chunks.jsonl" });
+    if (!fs.existsSync(inputPath)) return sendJson(res, 400, { error: "分块文件不存在: " + inputPath });
+    const { chunksStem, discoverResultLocations } = require("./scanner");
+    const explicitRaw = String(body.outDir || "").trim();
+    const explicitOutDir = explicitRaw ? (path.isAbsolute(explicitRaw) ? explicitRaw : path.join(ROOT, explicitRaw)) : "";
+    const locations = discoverResultLocations(inputPath, explicitOutDir);
+    const strictOutDir = body.outDirStrict === true;
+    let outDir = strictOutDir && explicitOutDir
+      ? explicitOutDir
+      : (locations[0] && locations[0].outDir) || explicitOutDir || path.join(path.dirname(inputPath), chunksStem(inputPath) + "-q");
+    outDir = path.resolve(outDir);
+    busy = true;
+    current = { stopped: false, abort: new AbortController() };
+    const logs = [];
+    const log = (line) => {
+      logs.push(String(line).slice(0, 500));
+      console.log("  [chunks-q-fact] " + line);
+    };
+    try {
+      const { sanitizeSettings } = require("./state");
+      const settings = body.settings && typeof body.settings === "object" ? sanitizeSettings(body.settings) : state.settings;
+      const { runStandaloneCorrection } = require("./selfcorrect");
+      const result = await runStandaloneCorrection({
+        inputPath,
+        outDir,
+        settings,
+        log,
+        stop: current,
+        signal: current.abort.signal,
+      });
+      result.logs = logs;
+      return sendJson(res, 200, result);
+    } catch (e) {
+      return sendJson(res, 502, { ok: false, error: e.message, logs });
+    } finally {
+      busy = false;
+      current = null;
+    }
+  }
+
+  // 独立重合度复核（块内 / 跨块，只检查、不重跑问题生成）。
+  if (pathname === "/api/overlap-check" || pathname === "/api/cross-check") {
+    if (busy || current) return sendJson(res, 409, { error: "已有处理任务在执行中" });
+    const inputPath = String(body.inputPath || "").trim();
+    if (!inputPath) return sendJson(res, 400, { error: "缺少 inputPath（-chunks.jsonl 路径）" });
+    if (!/-chunks\.jsonl$/i.test(path.basename(inputPath)))
+      return sendJson(res, 400, { error: "输入必须是 md-chunks 的 -chunks.jsonl" });
+    if (!fs.existsSync(inputPath)) return sendJson(res, 400, { error: "分块文件不存在: " + inputPath });
+    const { chunksStem, discoverResultLocations } = require("./scanner");
+    const explicitRaw = String(body.outDir || "").trim();
+    const explicitOutDir = explicitRaw ? (path.isAbsolute(explicitRaw) ? explicitRaw : path.join(ROOT, explicitRaw)) : "";
+    const locations = discoverResultLocations(inputPath, explicitOutDir);
+    let outDir = body.outDirStrict === true && explicitOutDir
+      ? explicitOutDir
+      : (locations[0] && locations[0].outDir) || explicitOutDir || path.join(path.dirname(inputPath), chunksStem(inputPath) + "-q");
+    outDir = path.resolve(outDir);
+    busy = true;
+    current = { stopped: false, abort: new AbortController() };
+    const logs = [];
+    const log = (line) => {
+      logs.push(String(line).slice(0, 500));
+      console.log("  [chunks-q-fact] " + line);
+    };
+    try {
+      const { sanitizeSettings } = require("./state");
+      const settings = body.settings && typeof body.settings === "object" ? sanitizeSettings(body.settings) : state.settings;
+      const { runOverlapCheck } = require("./overlapcheck");
+      const scope = body.scope === "within" ? "within" : "global";
+      const onlyFlagged = body.onlyFlagged !== false;
+      const result = await runOverlapCheck({ scope, onlyFlagged, inputPath, outDir, settings, log, stop: current, signal: current.abort.signal });
       result.logs = logs;
       return sendJson(res, 200, result);
     } catch (e) {
@@ -300,90 +447,87 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 200, r);
   }
 
-  // 目录浏览（浏览页"选择文件"用）：列出子目录与 -chunks.jsonl 文件（也列出 md 供参考）
+  // 目录浏览（任务区/浏览页"选择…"弹窗用）：列出子目录与 -chunks.jsonl 文件。
+  // mode=file（默认）：只列可作为输入的 -chunks.jsonl，并跳过本项目产物目录 *-q；
+  // mode=dir：输出目录选择用，仍显示 *-q（允许选中已有产物目录），文件仅作提示。
   if (pathname === "/api/list-dir") {
-    let dir = String(body.dir || "").trim();
+    const mode = body.mode === "dir" ? "dir" : "file";
+    const requested = String(body.dir || "").trim();
+    let dir = requested;
     if (!dir || !path.isAbsolute(dir)) dir = path.parse(process.cwd()).root; // 从根开始
-    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
-      return sendJson(res, 400, { ok: false, error: "目录不存在: " + dir });
+    let stat = null;
+    try {
+      stat = fs.statSync(dir);
+    } catch {
+      stat = null;
+    }
+    if (stat && stat.isFile()) {
+      dir = path.dirname(dir); // 允许直接传入文件路径（取所在目录）
+      stat = fs.statSync(dir);
+    }
+    // 设置里保存的路径可能来自另一台机器或已被移动：向上回退到最近存在的目录，避免弹窗直接报错。
+    let fallback = false;
+    while (!stat || !stat.isDirectory()) {
+      const parent = path.dirname(dir);
+      if (parent === dir) {
+        dir = path.parse(process.cwd()).root;
+        break;
+      }
+      dir = parent;
+      fallback = true;
+      try {
+        stat = fs.statSync(dir);
+      } catch {
+        stat = null;
+      }
     }
     const names = fs.readdirSync(dir, { withFileTypes: true });
     const dirs = [];
-    const mdFiles = [];
+    const chunksFiles = [];
     for (const ent of names) {
       if (ent.name.startsWith(".") || ent.name.toLowerCase() === "mineru output") continue;
       if (ent.isDirectory()) {
-        if (/-q$/.test(ent.name)) continue; // 本项目产物目录，不作为输入来源
+        if (mode === "file" && /-q$/.test(ent.name)) continue; // 输入模式不展示本项目产物目录
         dirs.push(ent.name);
-      }
-      else if (/chunks\.jsonl$/i.test(ent.name)) mdFiles.push(ent.name);
+      } else if (/-chunks\.jsonl$/i.test(ent.name)) chunksFiles.push(ent.name);
     }
     dirs.sort((a, b) => a.localeCompare(b));
-    mdFiles.sort((a, b) => a.localeCompare(b));
+    chunksFiles.sort((a, b) => a.localeCompare(b));
     return sendJson(res, 200, {
       ok: true,
+      mode,
       dir,
+      requested,
+      fallback,
       parent: path.dirname(dir) === dir ? null : path.dirname(dir),
       dirs,
-      mdFiles,
+      chunksFiles,
+      mdFiles: chunksFiles, // 兼容旧字段名（浏览页沿用）
     });
   }
 
-  // AI 对比验证提示词：按当前设置生成可直接发给外部大模型的提示词（含全部 GA）
-  if (pathname === "/api/aiprompt") {
-    const inputPath = String(body.inputPath || "").trim();
-    const outDir = String(body.outDir || "").trim();
-    const prompt = buildAiVerifyPrompt(state.settings, { inputPath });
-    let file = null;
-    if (inputPath && fs.existsSync(inputPath)) {
-      const { chunksStem } = require("./scanner");
-      const stem = chunksStem(inputPath);
-      const dir = outDir || path.dirname(inputPath);
-      fs.mkdirSync(dir, { recursive: true });
-      file = path.join(dir, stem + "-q-aiprompt.md");
-      fs.writeFileSync(file, prompt, "utf8");
+  // 统一提示词库：列出当前设置下全部运行时提示词（只读，零 LLM 调用）。
+  if (pathname === "/api/prompts") {
+    try {
+      const { listPromptLibrary } = require("./promptlibrary");
+      return sendJson(res, 200, listPromptLibrary(state.settings));
+    } catch (e) {
+      return sendJson(res, 502, { error: e.message });
     }
-    return sendJson(res, 200, { ok: true, prompt, path: file, language: state.settings.language });
   }
 
-  // 问题生成提示词预览（零 LLM 调用）：
-  // - 传 inputPath：按当前设置/流程/GA 分配为该文献构建完整提示词，落盘 <stem>-q-prompts-preview.md；
-  // - 不传 inputPath（设置页预览）：用内置或自定义示例片段按当前设置走同一构建路径实例化，
-  //   不落盘，供调参后立即查看将原样发给 LLM 的提示词实际效果。
-  // body.settings 可直传前端表单当前值（经 sanitizeSettings 收敛，不持久化），预览即时反映未保存的改动。
+  // 文献级重合度自查预览（零 LLM 调用）：
+  // 只构建块内 + 跨块重合度自查提示词，落盘 <stem>-q-prompts-preview.md。
+  // 其余全部运行时提示词集中在 /api/prompts 的「提示词库」中。
   if (pathname === "/api/prompt-preview") {
     const { sanitizeSettings } = require("./state");
     const settings = body.settings && typeof body.settings === "object" ? sanitizeSettings(body.settings) : state.settings;
-    const { buildPromptPreview, buildSamplePromptPreview, previewPath, INLINE_CAP } = require("./promptpreview");
+    const { buildPromptPreview, previewPath, INLINE_CAP } = require("./promptpreview");
     const clipMd = (md, note) =>
       md.length > INLINE_CAP ? { md: md.slice(0, INLINE_CAP) + "\n\n… (truncated in UI; " + note + ")", truncated: true } : { md, truncated: false };
 
     const inputPath = String(body.inputPath || "").trim();
-    if (!inputPath) {
-      try {
-        const preview = buildSamplePromptPreview({ settings, sampleText: String(body.sampleText || "") });
-        const { md, truncated } = clipMd(preview.markdown, "full text available via the document-mode preview");
-        return sendJson(res, 200, {
-          ok: true,
-          sample: true,
-          sampleSource: preview.sampleSource,
-          stem: preview.stem,
-          flow: preview.info.flow,
-          flowSource: preview.info.flowSource,
-          gaUsed: preview.info.gaUsed,
-          chunkCount: preview.info.chunkCount,
-          merged: preview.info.merged,
-          mathOn: preview.info.mathOn,
-          lang: preview.info.lang,
-          sections: preview.sections,
-          markdown: md,
-          truncated,
-          path: null,
-        });
-      } catch (e) {
-        return sendJson(res, 502, { error: e.message });
-      }
-    }
+    if (!inputPath) return sendJson(res, 400, { error: "缺少 inputPath（-chunks.jsonl 路径）" });
 
     if (!/-chunks\.jsonl$/i.test(path.basename(inputPath)))
       return sendJson(res, 400, { error: "输入必须是 md-chunks 的 -chunks.jsonl" });
@@ -391,16 +535,13 @@ async function handleApi(req, res, pathname, body) {
     let outDir = String(body.outDir || "").trim();
     const stem = chunksStem(inputPath);
     if (!outDir) {
-      outDir = path.dirname(inputPath);
+      outDir = path.join(path.dirname(inputPath), stem + "-q");
     }
     try {
       const pipeline = require("./pipeline");
-      const { stem: fileStem, chunkRows, profile } = pipeline.loadChunksInput(inputPath, () => {});
+      const { stem: fileStem, chunkRows } = pipeline.loadChunksInput(inputPath, () => {});
       const previewStem = path.basename(outDir) === stem + "-q" ? stem : fileStem;
-      let chunks = chunkRows;
-      if (settings.chunkLimit > 0) chunks = chunks.slice(0, settings.chunkLimit);
-      const flowInfo = pipeline.assignChunkGas(chunks, settings);
-      const preview = buildPromptPreview({ stem: previewStem, chunks, settings, profile, flowInfo });
+      const preview = buildPromptPreview({ stem: previewStem, chunks: chunkRows, settings, profile: { flow: "research" } });
       fs.mkdirSync(outDir, { recursive: true });
       const file = previewPath(outDir, previewStem);
       fs.writeFileSync(file, preview.markdown, "utf8");
@@ -412,11 +553,11 @@ async function handleApi(req, res, pathname, body) {
         stem: previewStem,
         flow: preview.info.flow,
         flowSource: preview.info.flowSource,
-        gaUsed: preview.info.gaUsed,
+        perspectives: preview.info.perspectives,
+        gaUsed: preview.info.perspectives, // 兼容旧字段名
         chunkCount: preview.info.chunkCount,
-        merged: preview.info.merged,
-        mathOn: preview.info.mathOn,
         lang: preview.info.lang,
+        overlap: preview.info.overlap,
         sections: preview.sections,
         path: file,
         markdown: clipped.md,
@@ -427,20 +568,56 @@ async function handleApi(req, res, pathname, body) {
     }
   }
 
+  // Stage 4 人工审阅：对单个问题落盘接受/拒绝/编辑结论（重写 q/q-all/stats/review/status/meta）。
+  if (pathname === "/api/question-review") {
+    const inputPath = String(body.inputPath || "").trim();
+    const outDir = String(body.outDir || "").trim();
+    if (!inputPath || !outDir) return sendJson(res, 400, { error: "缺少 inputPath（-chunks.jsonl）/ outDir" });
+    if (!["accept", "reject", "edit"].includes(body.action)) return sendJson(res, 400, { error: "action 必须是 accept / reject / edit" });
+    if (!String(body.id || "").trim()) return sendJson(res, 400, { error: "缺少问题 id" });
+    try {
+      const { applyManualReview } = require("./reviewops");
+      return sendJson(res, 200, applyManualReview({ inputPath, outDir, id: String(body.id).trim(), action: body.action, question: body.question }));
+    } catch (e) {
+      return sendJson(res, 502, { error: e.message });
+    }
+  }
+
+  // Stage 4 人工审阅完成：工作流状态 → finalized（手动审阅是合法终点，重合度复核为可选步骤）。
+  if (pathname === "/api/workflow-finalize") {
+    const inputPath = String(body.inputPath || "").trim();
+    const outDir = String(body.outDir || "").trim();
+    if (!inputPath || !outDir) return sendJson(res, 400, { error: "缺少 inputPath（-chunks.jsonl）/ outDir" });
+    try {
+      const { finalizeWorkflow } = require("./reviewops");
+      return sendJson(res, 200, finalizeWorkflow({ inputPath, outDir }));
+    } catch (e) {
+      return sendJson(res, 502, { error: e.message });
+    }
+  }
+
   // 浏览一篇文献的分块与问题：读取上游 -chunks.jsonl（必需）+ 问题文件（可选）。
   // 无论是否有问题都落盘离线审阅文件。
   if (pathname === "/api/browse") {
     const inputPath = String(body.inputPath || "").trim();
     if (!inputPath) return sendJson(res, 400, { error: "缺少 inputPath（-chunks.jsonl 路径）" });
-    const { chunksStem } = require("./scanner");
-    let outDir = String(body.outDir || "").trim();
-    if (!outDir) {
-      // factual 专版约定：产物与 -chunks.jsonl 同目录（次级扫描的默认输出目录）
-      outDir = path.dirname(inputPath);
-    }
-    // 产物 stem 与 /api/process 一致：outDir 符合 <stem>-q/ 约定时取目录名
+    const { chunksStem, discoverResultLocations } = require("./scanner");
+    const explicitRaw = String(body.outDir || "").trim();
+    const explicitOutDir = explicitRaw ? (path.isAbsolute(explicitRaw) ? explicitRaw : path.join(ROOT, explicitRaw)) : "";
+    // 同一 -chunks.jsonl 可能有多处产物（默认 <stem>-q/、直接输出到 chunks 目录、旧布局等）。
+    // 未显式指定 outDir 时优先取 createdAt/mtime 最新的位置；显式指定则尊重用户选择。
+    const resultLocations = discoverResultLocations(inputPath, explicitOutDir);
+    const strictOutDir = body.outDirStrict === true;
+    // 任务清单传入的 outDir 只作为候选（可能是旧默认目录），默认仍取最新；
+    // 结果位置下拉显式切换时 strictOutDir=true，严格按选中目录加载。
+    let outDir = strictOutDir && explicitOutDir
+      ? explicitOutDir
+      : (resultLocations[0] && resultLocations[0].outDir) || explicitOutDir || path.join(path.dirname(inputPath), chunksStem(inputPath) + "-q");
+    outDir = path.resolve(outDir);
+    const selectedLocation = resultLocations.find((l) => path.resolve(l.outDir) === outDir) || null;
+    // 产物 stem 与 /api/process 一致：outDir 符合 <stem>-q/ 约定时取目录名；直接输出目录则用源 stem
     const dirStem = /^([\w.-]+)-q$/.exec(path.basename(outDir));
-    const stem = dirStem ? dirStem[1] : chunksStem(inputPath);
+    const stem = (selectedLocation && selectedLocation.stem) || (dirStem ? dirStem[1] : chunksStem(inputPath));
     const paths = outputPaths(outDir, stem);
 
     const chunks = loadChunksFile(inputPath);
@@ -471,19 +648,45 @@ async function handleApi(req, res, pathname, body) {
     parts.chunkCount = partsByChunk.size;
     parts.rowCount = parts.rows.length;
     const toBrowseQuestion = (r) => ({
+      id: r.id || null,
       question: r.question,
       gaPair: r.gaPair || "general",
+      perspective: r.perspective || r.gaPair || "general",
+      knowledgeTargets: Array.isArray(r.knowledgeTargets) ? r.knowledgeTargets : [],
+      manualReview: r.manualReview || null,
       track: r.track === "math" ? "math" : "non-math",
       turn: r.turn === 2 ? 2 : r.turn || 1,
       excluded: !!r.excluded,
       excludedBy: r.excludedBy || null,
       qCheck: r.qCheck || null,
       qOverlap: r.qOverlap || null,
+      qOverlapGlobal: r.qOverlapGlobal || null,
+      formatCheck: r.formatCheck || null,
+      formatLlm: r.formatLlm || null,
       sampleCheck: r.sampleCheck || null,
+      tokens: r.tokens || null, // 生成该问的调用 usage 分摊（旧产物无此字段为 null）
       evidence: r.evidence || null,
       fromParts: true,
     });
     const gaPairs = [...new Set([...questions, ...parts.rows].map((q) => q.gaPair).filter(Boolean))];
+    // Stage 1/2 中间产物（知识清单 / 视角规划，逐块）：浏览页分块详情折叠展示
+    const loadJsonl = (file) => {
+      try {
+        return fs
+          .readFileSync(file, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => JSON.parse(l));
+      } catch {
+        return [];
+      }
+    };
+    const knowledgeRows = loadJsonl(paths.knowledge);
+    const planRows = loadJsonl(paths.plan);
+    const knowledgeByChunk = new Map(knowledgeRows.map((k) => [k.chunkIndex, k]));
+    const planByChunk = new Map(planRows.map((k) => [k.chunkIndex, k]));
+    const { workflowStatus } = require("./reviewops");
+    const workflow = workflowStatus(paths);
     let stats = null;
     try {
       stats = JSON.parse(fs.readFileSync(paths.stats, "utf8")).stats || null;
@@ -511,37 +714,101 @@ async function handleApi(req, res, pathname, body) {
       };
       stats.excluded = questions.filter((q) => q.excluded).length;
     }
-    writeReviewFile(paths, { stem, inputPath, chunks, questions, gaPairs, stats });
-
+    // tokens 汇总：总量取 -q-stats.json（含 byChunk 按块归属）；无统计文件时按问分摊值回退推算
+    const tokenTotal =
+      stats && stats.tokens
+        ? {
+            calls: stats.tokens.calls,
+            promptTokens: stats.tokens.promptTokens,
+            completionTokens: stats.tokens.completionTokens,
+            totalTokens: stats.tokens.totalTokens,
+            missingUsage: stats.tokens.missingUsage || 0,
+          }
+        : null;
+    const tokByChunk = (stats && stats.tokens && stats.tokens.byChunk) || {};
+    const sumQuestionTokens = (rows) => {
+      let p = 0, c = 0, t = 0, n = 0;
+      for (const r of rows || []) {
+        if (!r.tokens) continue;
+        p += r.tokens.promptTokens || 0;
+        c += r.tokens.completionTokens || 0;
+        t += r.tokens.totalTokens || 0;
+        n++;
+      }
+      return n ? { calls: null, promptTokens: p, completionTokens: c, totalTokens: t, fromQuestions: true } : null;
+    };
     return sendJson(res, 200, {
       ok: true,
       stem,
       outDir,
+      resultLocations: resultLocations.map((l) => ({
+        outDir: l.outDir,
+        stem: l.stem,
+        createdAt: l.createdAt,
+        mtimeMs: l.mtimeMs,
+        counts: l.counts,
+        files: l.files,
+        present: l.present,
+        isDefault: l.isDefault,
+        isLatest: l.isLatest,
+        selected: path.resolve(l.outDir) === outDir,
+      })),
       chunksFrom: "upstream",
       profile,
+      pipeline: "knowledge-driven",
+      workflow, // 工作流状态（awaiting_manual_review / overlap_audit_completed / finalized）
+      knowledgePath: fs.existsSync(paths.knowledge) ? paths.knowledge : null,
+      planPath: fs.existsSync(paths.plan) ? paths.plan : null,
       logicTree: null, // 思路树来自上游 md-chunks 的 -chunks-meta.json（见 logicTreePath）
-      reviewPath: paths.review,
+      reviewPath: fs.existsSync(paths.review) ? paths.review : null,
+      auditPath: fs.existsSync(paths.audit) ? paths.audit : null,
+      auditJsonPath: fs.existsSync(paths.auditJson) ? paths.auditJson : null,
+      correctionPath: fs.existsSync(paths.correction) ? paths.correction : null,
+      statusPath: fs.existsSync(paths.status) ? paths.status : null,
+      crossCheckPath: fs.existsSync(paths.crossCheck) ? paths.crossCheck : null,
+      withinCheckPath: fs.existsSync(paths.withinCheck) ? paths.withinCheck : null,
+      pipelineRefPath: fs.existsSync(paths.pipelineRef) ? paths.pipelineRef : null,
       totalQuestions: questions.length,
       keptQuestions: questions.filter((q) => !q.excluded).length,
       questionsFrom,
+      tokens: tokenTotal, // 全文献 tokens 消耗（null=旧产物未记录）
       parts: { dir: partsDir, chunkCount: parts.chunkCount, rowCount: parts.rowCount },
       gaPairs,
       stats,
-      chunks: chunks.map((c) => ({
-        index: c.index,
-        summary: c.summary || "",
-        charLen: c.charLen ?? String(c.content || "").length,
-        content: String(c.content || ""),
-        role: c.role || "other",
-        gas: (c.gas || []).map((g) => g.name),
-        skipGen: !!c.skipGen,
-        premise: c.premise || null,
-        premiseRefs: c.premiseRefs || [],
-        questions: [
-          ...(byChunk.get(c.index) || []),
-          ...(partsByChunk.get(c.index) || []).map(toBrowseQuestion),
-        ],
-      })),
+      chunks: chunks.map((c) => {
+        const kRow = knowledgeByChunk.get(c.index) || null;
+        const pRow = planByChunk.get(c.index) || null;
+        return {
+          index: c.index,
+          summary: c.summary || "",
+          charLen: c.charLen ?? String(c.content || "").length,
+          content: String(c.content || ""),
+          role: c.role || "other",
+          gas: (c.gas || []).map((g) => g.name), // 旧上游字段：仅透传展示
+          knowledge: kRow
+            ? {
+                quota: kRow.quota ?? null,
+                overview: kRow.overview || null,
+                points: Array.isArray(kRow.points) ? kRow.points : [],
+                relations: Array.isArray(kRow.relations) ? kRow.relations : [],
+              }
+            : null,
+          plan: pRow
+            ? {
+                planItems: Array.isArray(pRow.planItems) ? pRow.planItems : [],
+                excludedTargets: Array.isArray(pRow.excludedTargets) ? pRow.excludedTargets : [],
+              }
+            : null,
+          skipGen: !!c.skipGen,
+          premise: c.premise || null,
+          premiseRefs: c.premiseRefs || [],
+          tokens: tokByChunk[c.index] || sumQuestionTokens([...(byChunk.get(c.index) || []), ...(partsByChunk.get(c.index) || [])]),
+          questions: [
+            ...(byChunk.get(c.index) || []),
+            ...(partsByChunk.get(c.index) || []).map(toBrowseQuestion),
+          ],
+        };
+      }),
       orphans,
     });
   }
@@ -598,10 +865,10 @@ server.on("error", (err) => {
 server.listen(PORT, () => {
   const url = `http://localhost:${PORT}`;
   console.log("");
-  console.log("  chunks-q —— 文本块 → 微调问题生成器（问题生成 + 三道检查，零依赖）");
+  console.log("  chunks-q —— 知识驱动问题生成器（知识提取 → 视角规划 → 问题生成 → 人工审阅，零依赖）");
   console.log("");
   console.log(`  ➜  本地访问:  ${url}`);
-  console.log(`  ➜  问题模型:  ${state.settings.models.primary.endpoint} (${state.settings.models.primary.modelName})`);
+  console.log(`  ➜  生成模型:  ${state.settings.models.primary.endpoint} (${state.settings.models.primary.modelName})`);
   console.log("");
   console.log("  输入为上游 md-chunks 的 <stem>-chunks.jsonl（先运行 md-chunks，端口 3216）。");
   console.log("  本地模型请在外部自行启动 llama-server（如 llama-server -m <gguf> -c <ctx> --port 8080），");

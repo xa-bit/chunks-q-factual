@@ -1,26 +1,29 @@
 "use strict";
 
 // 配置管理：server/state.json 持久化，白名单深合并 + 类型收敛（移植自 md-q）。
-// chunks-q 只保留问题侧设置；切分侧设置（切分长度/流程覆盖/GA 分配/前提回溯上限）
+// chunks-q 只保留问题侧设置；切分侧设置（切分长度/流程覆盖/前提回溯上限）
 // 在上游 md-chunks 项目中，本项目的输入是其 -chunks.jsonl 产物。
 
 const fs = require("fs");
 const path = require("path");
 const { QUESTION_PROMPT_EN, QUESTION_PROMPT_ZH } = require("./prompts");
-const { BUILTIN_GA_DEFS } = require("./ga");
+const { PERSPECTIVES } = require("./ga");
 
 const STATE_PATH = path.join(__dirname, "state.json");
 
 /**
- * 默认 GA 定义 = 双轨 11 个内置 GA。GA 分配在本工具完成（读入 chunks.jsonl 后按
- * 角色 + 数学触发）；gaPairs 配置是覆盖层（改指令/停用），未列出的名称回退内置定义，
- * 同时供 AI 对比验证提示词展示。
+ * 视角定义覆盖层（GA refactoring：三个统一视角，Stage 2 视角规划动态选择，
+ * 不再有逐块分配/触发模式）。settings.perspectives 可改指令/停用，未列出的名称回退内置定义。
  */
-const DEFAULT_GA_PAIRS = BUILTIN_GA_DEFS.map((p) => ({ name: p.name, prompt: p.prompt, enabled: true }));
+const DEFAULT_PERSPECTIVES = PERSPECTIVES.map((p) => ({
+  name: p.name,
+  prompt: p.prompt,
+  enabled: true,
+}));
 
 /**
- * 模型供应商注册表（与 md-q/md-chunks 一致）：primary 管问题生成 + 重合度自查，
- * judge 管 Q 检查 + 抽样对比。
+ * 模型供应商注册表（与 md-q/md-chunks 一致）：primary 管三阶段生成 + 重合度复核，
+ * judge 管 Q 检查 + 格式自查 + 抽样对比。
  */
 const MODEL_PROVIDERS = [
   { id: "custom", label: "自定义 / 本地（OpenAI 兼容）", endpoint: "" },
@@ -41,10 +44,8 @@ const DEFAULT_SETTINGS = {
   filesInput: "", // 文件模式：-chunks.jsonl 路径（每行一个）
   intervalSec: 3, // 逐文件间隔
   force: false, // 覆盖已存在的 -q.jsonl
-  chunkLimit: 0, // 仅读取前 N 块（0=全部；测试用）
-  questionLimit: 0, // 每个文件最多保留 N 个问题（0=全部；测试用）
   taskConfig: {
-    questionGenerationLength: 2000, // 每 N 字符生成 1 个问题
+    knowledgePointLength: 1000, // 每 N 字符提取约 1 个知识点（引导 Stage 1，上限 20/块；最终问题数由 Stage 2 视角规划决定）
     // 前提附录（前提包在 md-chunks 切分侧构建，随 chunks.jsonl 的 premise 字段到达；
     // appendToChunk 决定问题侧是否把前提附加进 chunkContent，q-a 生成答案时上下文自含前提）
     derivationContext: {
@@ -53,7 +54,7 @@ const DEFAULT_SETTINGS = {
   },
   models: {
     primary: {
-      name: "Qwen3.8-27B（本地，问题生成）",
+      name: "Qwen3.8-27B（本地，三阶段生成）",
       provider: "local",
       endpoint: "http://127.0.0.1:8080/v1",
       apiKey: "",
@@ -74,23 +75,20 @@ const DEFAULT_SETTINGS = {
     },
   },
   pipeline: {
-    questionGen: { enabled: true, modelKey: "primary", merged: true },
-    // merged=true：每块一次调用覆盖全部 GA（省去逐 GA 重复的全文评估，输出按 ga 分组，
-    // 解析失败自动回退逐 GA）；false：每块 × 每 GA 独立调用（质量优先）
-    // factual 专版固定策略：所有块使用同一套提示词。
-    // factualFlow.gaNames = 统一非数学 GA 集（数学轨道仍按每块内容触发，可整体关闭）
-    factualFlow: { gaNames: ["fact", "relation"] },
+    questionGen: { enabled: true, modelKey: "primary" }, // 三阶段生成（Stage 1→2→3）共用 primary
+    factualFlow: {}, // 旧架构遗留键（已废弃，仅占位避免未知键告警）
     questionCheck: { enabled: true, modelKey: "judge", threshold: 4, batchSize: 8 },
-    qOverlap: { enabled: true, modelKey: "primary", threshold: 70 }, // 重合度自查（本地模型，%阈值）
+    formatCheck: { enabled: true, modelKey: "judge", batchSize: 16 }, // 问题格式自查（LLM）：判问题能否脱离来源文本独立成立（规则式自查恒在，零 LLM）
+    // 重合度自查：已退出默认生产流程（Stage 4 先人工审阅）；需要时可在浏览区手动运行，
+    // 或显式 enabled=true 回到自动流程。global：全部块合并后再统一跨块查一遍。
+    qOverlap: { enabled: false, modelKey: "primary", threshold: 70, global: true, globalBatchSize: 30 },
     sampleCheck: { enabled: true, modelKey: "judge", sampleChunks: 5 }, // 抽样对比检查（厂商模型）
-    mathTrack: { enabled: true }, // 数学轨道：每块扫描数学触发条件，命中即加入对应数学 GA（分配在本工具完成）
     multiTurn: { enabled: true, nonMath: true, series: true, maxRounds: 1 },
-    // series：证据相同的多个问题合并为一条追问系列（formula→derive→assumption 深入顺序）；
-    // maxRounds：非系列成链问题的追问轮数上限（1=一问一追，2=再对追问追问一次）
+    selfCorrect: { enabled: false }, // 自动自查修正默认关闭；浏览区「自查纠错」按钮可手动独立运行
   },
-  gaPairs: structuredClone(DEFAULT_GA_PAIRS),
+  perspectives: structuredClone(DEFAULT_PERSPECTIVES),
   prompts: {
-    en: QUESTION_PROMPT_EN,
+    en: QUESTION_PROMPT_EN, // 遗留模板（selfcorrect / sampleCheck 参考问题）；默认生成走三阶段内置提示词
     "zh-CN": QUESTION_PROMPT_ZH,
   },
 };
@@ -112,9 +110,9 @@ function mergeInto(base, incoming) {
   return base;
 }
 
-/** gaPairs 清洗：只保留 {name, prompt, enabled}，无名角度丢弃 */
-function sanitizeGaPairs(list) {
-  if (!Array.isArray(list)) return structuredClone(DEFAULT_GA_PAIRS);
+/** perspectives 清洗：只保留 {name, prompt, enabled}，无名视角丢弃 */
+function sanitizePerspectives(list) {
+  if (!Array.isArray(list)) return structuredClone(DEFAULT_PERSPECTIVES);
   const out = [];
   for (const item of list) {
     if (!item || typeof item !== "object") continue;
@@ -125,10 +123,45 @@ function sanitizeGaPairs(list) {
   return out;
 }
 
+/** 兼容别名：旧调用方（测试/工具）仍以 sanitizeGaPairs 引用 */
+const sanitizeGaPairs = sanitizePerspectives;
+
+/**
+ * 旧版配置迁移：
+ * 1) 字符→问题配额（questionGenerationLength）迁移为 字符→知识点配额（knowledgePointLength）；
+ * 2) 旧 gaPairs 键被白名单丢弃（旧 11 GA 架构已移除，三个统一视角为内置定义）；
+ * 3) 早期遗留提示词/GA 文案迁移。
+ */
+function migrateLegacyConfig(incoming, s) {
+  // 1) 配额迁移：老 state.json 里只有 questionGenerationLength 时把它当作知识点配额沿用
+  const t = incoming && typeof incoming === "object" ? incoming.taskConfig : null;
+  if (t && typeof t === "object" && t.knowledgePointLength === undefined) {
+    const legacy = Number(t.questionGenerationLength);
+    if (Number.isFinite(legacy) && legacy > 0) s.taskConfig.knowledgePointLength = Math.max(200, Math.round(legacy));
+  }
+  // 2) 旧版提示词迁移：早期 state.json 保存了含 evidence 字段的 base 模板。
+  //    只迁移"仍是旧默认文案"的项（用角色标题/特征短语识别），用户自定义文案保持不动。
+  const legacyRole = /Text Question Generation Expert|文本问题生成专家/;
+  for (const lang of Object.keys(s.prompts || {})) {
+    const tpl = s.prompts[lang];
+    if (typeof tpl !== "string") continue;
+    // C 方案：zh-CN 语言选项保留，但统一使用英文提示词。
+    if (lang === "zh-CN") {
+      s.prompts[lang] = QUESTION_PROMPT_ZH;
+      continue;
+    }
+    if (!legacyRole.test(tpl)) continue;
+    if (/evidence/i.test(tpl) || /证据/.test(tpl)) {
+      s.prompts[lang] = QUESTION_PROMPT_EN;
+    }
+  }
+  return s;
+}
+
 function sanitizeSettings(incoming) {
   const s = mergeInto(structuredClone(DEFAULT_SETTINGS), incoming);
-  s.gaPairs = sanitizeGaPairs(s.gaPairs);
-  return s;
+  s.perspectives = sanitizePerspectives(s.perspectives);
+  return migrateLegacyConfig(incoming, s);
 }
 
 function loadState() {
@@ -148,10 +181,11 @@ function saveState(state) {
 module.exports = {
   STATE_PATH,
   DEFAULT_SETTINGS,
-  DEFAULT_GA_PAIRS,
+  DEFAULT_PERSPECTIVES,
   MODEL_PROVIDERS,
-  sanitizeGaPairs,
   sanitizeSettings,
+  sanitizePerspectives,
+  sanitizeGaPairs, // 兼容别名
   loadState,
   saveState,
 };

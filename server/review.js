@@ -60,6 +60,11 @@ function groupQuestionsByChunk(chunks, questions) {
   return { byChunk, orphans };
 }
 
+/** md 表格单元格转义（竖线与换行） */
+function mdCell(s) {
+  return String(s == null ? "" : s).replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+}
+
 /** 选代码围栏：比内容中最长的反引号串更长，保证 md 内容原样包裹 */
 function fenceFor(content) {
   const runs = String(content || "").match(/`{3,}/g) || [];
@@ -78,6 +83,12 @@ function overlapChip(q) {
   if (!o) return "";
   return ` · overlap ${o.overlap}%${o.keep === false ? " ✗" : ""}${o.reason ? ` (${o.reason})` : ""}`;
 }
+/** 跨块重合度 chip（全局轮次，dupOfChunk 给出雷同问题来源块） */
+function overlapGlobalChip(q) {
+  const o = q && q.qOverlapGlobal;
+  if (!o) return "";
+  return ` · cross-chunk overlap ${o.overlap}%${o.keep === false ? " ✗" : ""}${o.dupOfChunk != null ? ` (dup of chunk ${o.dupOfChunk})` : ""}${o.reason ? ` (${o.reason})` : ""}`;
+}
 
 function sampleChip(q) {
   const s = q && q.sampleCheck;
@@ -91,7 +102,7 @@ function statsMarkdown(stats) {
   const lines = [];
   lines.push(`## Statistics`);
   lines.push("");
-  lines.push(`- ${stats.generated} questions generated → ${stats.kept} kept (${stats.excluded} excluded: ${stats.excludedByOverlap} by overlap, ${stats.excludedByQCheck} by Q-check)`);
+  lines.push(`- ${stats.generated} questions generated → ${stats.kept} kept (${stats.excluded} excluded: ${stats.excludedByFormat || 0} by format (rule), ${stats.excludedByFormatLlm || 0} by format (LLM), ${stats.excludedByOverlap} by overlap, ${stats.excludedByOverlapGlobal || 0} by cross-chunk overlap, ${stats.excludedByQCheck} by Q-check)`);
   if (stats.overlapChecked) lines.push(`- Overlap self-check: ${stats.overlapChecked} questions checked, ${stats.overlapFlagged} flagged as overly overlapping`);
   const sc = stats.sampleCheck;
   if (sc && sc.perChunk && sc.perChunk.length) {
@@ -106,11 +117,15 @@ function statsMarkdown(stats) {
   const gaNames = Object.keys(stats.byGa || {});
   if (gaNames.length) {
     lines.push("");
-    lines.push(`| GA pair | Generated | Kept | Excluded | Overlap flagged | Sample mean |`);
+    lines.push(`| Perspective (GA) | Generated | Kept | Excluded | Overlap flagged | Sample mean |`);
     lines.push(`|---|---|---|---|---|---|`);
     for (const [name, g] of Object.entries(stats.byGa)) {
       lines.push(`| ${name} | ${g.generated} | ${g.kept} | ${g.excluded} | ${g.overlapFlagged} | ${g.sampleAvg ?? "-"} |`);
     }
+  }
+  if (stats.manualReview && (stats.manualReview.accepted || stats.manualReview.rejected || stats.manualReview.edited)) {
+    lines.push("");
+    lines.push(`- Manual review: ${stats.manualReview.accepted} accepted, ${stats.manualReview.rejected} rejected, ${stats.manualReview.edited} edited, ${stats.manualReview.pending} pending`);
   }
   lines.push("");
   return lines.join("\n");
@@ -131,26 +146,29 @@ function premiseSection(c, headingLevel = "###") {
   ].join("\n");
 }
 
-/** 块标题行（紧凑英文 + 角色/GA/跳过标记） */
+/** 块标题行（紧凑英文 + 角色/知识点/跳过标记） */
 function chunkHeadingLine(c, extra = "") {
   const roleMark = c.role && c.role !== "other" ? ` · ${ROLE_LABELS_EN[c.role] || c.role}` : "";
-  const gas = Array.isArray(c.gas) && c.gas.length ? ` · GA: ${c.gas.map((g) => g.name || g).join("+")}` : "";
+  const kpMark = c.knowledgePoints != null ? ` · knowledge points: ${c.knowledgePoints}` : "";
   const skipMark = c.skipGen ? " · ⏭ skip question generation" : "";
-  return `Chunk ${c.index} - ${compactSections(c)}${roleMark}${gas}${skipMark}${extra}`;
+  return `Chunk ${c.index} - ${compactSections(c)}${roleMark}${kpMark}${skipMark}${extra}`;
 }
 
 /**
- * 离线审阅 md：每块内容 + 其问题列表（标注 GA pair 与各项检查结果）。
+ * 离线审阅 md：每块的逐阶段判断（Stage 1 知识清单 / Stage 2 视角规划）+ 内容 + 问题列表
+ * （标注主视角/知识目标/审阅状态与各项检查结果）。
  * 被剔除的问题保留显示并加 ❌ 标注（网页端对应标红）；开头附统计表。
  * @param {Object} p
  * @param {Array} p.chunks  上游 -chunks.jsonl 的行
  * @param {Array} p.questions 全部问题行（含 excluded=true 的；toQuestionRow 结构）
  * @param {Object} [p.stats] buildStats 输出（统计表）
+ * @param {Array} [p.knowledgeRows] Stage 1/2 逐块产物（-q-knowledge.jsonl 行），供逐阶段审阅
  */
-function reviewMarkdown({ stem, inputPath, chunks, questions, gaPairs, stats }) {
+function reviewMarkdown({ stem, inputPath, chunks, questions, gaPairs, stats, knowledgeRows }) {
   const { byChunk, orphans } = groupQuestionsByChunk(chunks, questions);
   const gaList = (gaPairs || []).filter(Boolean);
   const keptCount = questions.filter((q) => !q.excluded).length;
+  const knowledgeByChunk = new Map((knowledgeRows || []).map((k) => [k.chunkIndex, k]));
   const lines = [];
   lines.push(`# chunks-q Review: ${stem}`);
   lines.push("");
@@ -168,7 +186,9 @@ function reviewMarkdown({ stem, inputPath, chunks, questions, gaPairs, stats }) 
   chunks.forEach((c) => {
     const qs = byChunk.get(c.index) || [];
     const kept = qs.filter((q) => !q.excluded).length;
-    lines.push(`- Chunk ${c.index} - ${compactSections(c)} (kept ${kept}/${qs.length} questions)`);
+    const kRow = knowledgeByChunk.get(c.index);
+    const kpNote = kRow ? ` · ${kRow.points.length} knowledge points (quota ${kRow.quota}) · ${kRow.planItems.length} plan items` : "";
+    lines.push(`- Chunk ${c.index} - ${compactSections(c)} (kept ${kept}/${qs.length} questions)${kpNote}`);
   });
   if (orphans.length) lines.push(`- (${orphans.length} question(s) could not be matched to a chunk; listed at the end)`);
   lines.push("");
@@ -178,8 +198,49 @@ function reviewMarkdown({ stem, inputPath, chunks, questions, gaPairs, stats }) 
     lines.push("---");
     lines.push("");
     lines.push(`<a id="chunk-${c.index}"></a>`);
+    const kRow = knowledgeByChunk.get(c.index);
+    const kpCount = kRow ? kRow.points.length : null;
     lines.push(`## ${chunkHeadingLine(c, ` · kept ${kept}/${qs.length} questions`)}`);
     lines.push(premiseSection(c));
+    // ---- Stage 1 判断：知识清单 ----
+    if (kRow) {
+      lines.push("");
+      lines.push(`### Stage 1 - Scientific Knowledge Inventory (${kRow.points.length} points, quota ${kRow.quota})`);
+      lines.push("");
+      const ov = kRow.overview || {};
+      if (ov.mainPurpose || ov.scope) {
+        lines.push(`- Purpose: ${ov.mainPurpose || "—"}`);
+        lines.push(`- Scope: ${ov.scope || "—"}`);
+        if ((ov.mainTopics || []).length) lines.push(`- Topics: ${ov.mainTopics.join("; ")}`);
+        lines.push("");
+      }
+      lines.push("| ID | Proposition | Type | Significance | Generalizability | Quantitative | Independent |");
+      lines.push("|---|---|---|---|---|---|---|");
+      for (const kp of kRow.points || []) {
+        lines.push(`| ${kp.id} | ${mdCell(kp.proposition).slice(0, 220)} | ${kp.knowledgeType} | ${kp.scientificSignificance} | ${kp.generalizability} | ${kp.quantitativeStatus} | ${kp.independentValue ? "yes" : "no"} |`);
+      }
+      if ((kRow.relations || []).length) {
+        lines.push("");
+        for (const r of kRow.relations) lines.push(`- Relation: ${r.source} → ${r.target} — ${mdCell(r.relationship)}`);
+      }
+      // ---- Stage 2 判断：视角规划 ----
+      lines.push("");
+      lines.push(`### Stage 2 - Perspective Plan (${(kRow.planItems || []).length} plan items, ${(kRow.excludedTargets || []).length} excluded targets)`);
+      lines.push("");
+      lines.push("| Knowledge targets | Candidate perspectives (value) | Recommended (executed by Stage 3) | Integrated understanding |");
+      lines.push("|---|---|---|---|");
+      for (const item of kRow.planItems || []) {
+        const cand = (item.candidatePerspectives || []).map((cp) => `${cp.perspective}(${cp.value})`).join(", ") || "—";
+        const rec = (item.recommendedPerspectives || []).join(", ") || "—";
+        const iu = item.integratedUnderstanding ? mdCell(item.integratedUnderstanding).slice(0, 180) : "—";
+        lines.push(`| ${(item.knowledgeTargets || []).join(", ")} | ${cand} | ${rec} | ${iu} |`);
+      }
+      if ((kRow.excludedTargets || []).length) {
+        lines.push("");
+        for (const e of kRow.excludedTargets) lines.push(`- Excluded: ${e.knowledgeTarget} — ${mdCell(e.reason)}`);
+      }
+      lines.push("");
+    }
     lines.push("");
     lines.push("### Chunk content");
     lines.push("");
@@ -193,9 +254,11 @@ function reviewMarkdown({ stem, inputPath, chunks, questions, gaPairs, stats }) 
     if (!qs.length) lines.push("(no questions generated for this chunk)");
     qs.forEach((q, i) => {
       const mark = q.excluded ? "❌ " : "";
-      const ga = q.gaPair || "general";
-      lines.push(`${i + 1}. ${mark}**[GA: ${ga}]** ${q.question}`);
-      lines.push(`   - chunk: Chunk ${q.chunkIndex ?? c.index} · Q-check: ${qcheckChip(q)}${overlapChip(q)}${sampleChip(q)}${q.excluded ? ` · excluded (${q.excludedBy === "overlap" ? "overlap" : q.excludedBy === "orphan" ? "orphan follow-up" : "Q-check"})` : ""}`);
+      const ga = q.perspective || q.gaPair || "general";
+      const targets = Array.isArray(q.knowledgeTargets) && q.knowledgeTargets.length ? ` **[targets: ${q.knowledgeTargets.join(", ")}]**` : "";
+      const reviewMark = q.manualReview === "accepted" ? " ✅ accepted" : q.manualReview === "rejected" ? " 🚫 rejected (manual)" : q.manualReview === "edited" ? " ✏️ edited" : "";
+      lines.push(`${i + 1}. ${mark}**[GA: ${ga}]**${targets}${reviewMark} ${q.question}`);
+      lines.push(`   - chunk: Chunk ${q.chunkIndex ?? c.index} · Q-check: ${qcheckChip(q)}${overlapChip(q)}${overlapGlobalChip(q)}${sampleChip(q)}${q.formatCheck && q.formatCheck.ok === false ? ` · format: ✗ ${(q.formatCheck.hits || []).join("; ")}` : ""}${q.formatLlm && q.formatLlm.keep === false ? ` · formatLLM: ✗ ${q.formatLlm.issue || ""}${q.formatLlm.reason ? ` (${q.formatLlm.reason})` : ""}` : ""}${q.excluded ? ` · excluded (${q.excludedBy === "format" ? "format (rule)" : q.excludedBy === "formatLlm" ? "format (LLM)" : q.excludedBy === "overlap" ? "overlap" : q.excludedBy === "overlapGlobal" ? "cross-chunk overlap" : q.excludedBy === "orphan" ? "orphan follow-up" : q.excludedBy === "manual" ? "manual review" : "Q-check"})` : ""}`);
     });
     lines.push("");
   }

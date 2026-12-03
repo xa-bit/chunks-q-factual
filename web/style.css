@@ -180,12 +180,24 @@ button.mini { padding: 2px 10px; font-size: 12px; }
 .pick-item.file:hover { background: rgba(37, 99, 235, .08); }
 
 /* 设置页提示词预览 */
-.spv-sample { border: 1px dashed var(--border); border-radius: 8px; padding: 6px 10px; margin-top: 8px; background: var(--bg); }
-.spv-sample summary { cursor: pointer; font-size: 13px; color: var(--muted); }
-.spv-sample textarea { width: 100%; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-top: 6px; font-size: 13px; font-family: "SFMono-Regular", Consolas, Menlo, monospace; background: #fff; color: var(--text); resize: vertical; }
-.spv-sample textarea:focus { outline: 2px solid rgba(37, 99, 235, .25); border-color: var(--primary); }
-.spv-out { display: flex; flex-direction: column; gap: 14px; margin-top: 10px; }
-.spv-section { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--bg); }
-.spv-title { font-size: 13.5px; font-weight: 600; }
-.spv-meta { color: var(--muted); font-size: 12.5px; margin: 2px 0 6px; word-break: break-all; }
-.spv-section textarea { width: 100%; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; line-height: 1.5; font-family: "SFMono-Regular", Consolas, Menlo, monospace; background: #fff; color: var(--text); resize: vertical; }
+
+/* 知识驱动管线（Stage 1-4）新增元素 */
+.kt-chip { display: inline-block; background: #f0fdf4; color: #15803d; border-radius: 999px; padding: 0 8px; font-size: 12px; margin-right: 6px; vertical-align: 1px; font-family: "SFMono-Regular", Consolas, Menlo, monospace; }
+.mr-badge { display: inline-block; border-radius: 999px; padding: 0 8px; font-size: 12px; margin-right: 6px; vertical-align: 1px; font-weight: 600; }
+.mr-accepted { background: #dcfce7; color: #15803d; }
+.mr-rejected { background: #fee2e2; color: #b91c1c; }
+.mr-edited { background: #dbeafe; color: #1d4ed8; }
+.review-actions { margin-top: 4px; display: flex; gap: 6px; }
+.review-actions .mini { padding: 1px 8px; font-size: 12px; }
+.perspective-row { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; background: #fafafa; }
+.perspective-row textarea { background: #f5f5f5; color: var(--muted); }
+.perspective-row input[disabled] { background: #f5f5f5; color: var(--muted); }
+#workflow-status { margin-top: 6px; font-weight: 600; color: var(--primary); }
+
+
+.chunk-check-list { max-height: 300px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; background: #fff; }
+.chunk-check-row { display: flex; gap: 8px; align-items: baseline; padding: 4px 2px; border-bottom: 1px dashed var(--border); font-size: 13px; }
+.chunk-check-row:last-child { border-bottom: 0; }
+.chunk-check-row input { flex: none; }
+.chunk-check-row .chunk-check-title { flex: 1; min-width: 0; }
+.chunk-check-row .chunk-check-meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
