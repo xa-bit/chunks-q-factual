@@ -10,7 +10,6 @@
  */
 const path = require("path");
 const { OVERLAP_PROMPT, OVERLAP_GLOBAL_PROMPT, fillTemplate } = require("./prompts");
-const { PERSPECTIVES } = require("./ga");
 
 const INLINE_CAP = 120000;
 
@@ -45,13 +44,13 @@ function buildPromptPreview({ stem, chunks, settings, profile }) {
   const lines = [];
   lines.push(`# chunks-q Overlap Self-Check Prompt Preview: ${stem}`);
   lines.push("");
-  lines.push(`- Pipeline: knowledge-driven (Stage 1 knowledge extraction → Stage 2 perspective planning → Stage 3 question generation → Stage 4 manual review)`);
+  lines.push(`- Pipeline: complexity-driven (10-step architecture; Level 1/2/3 independent generation branches → manual review)`);
   lines.push(`- Overlap model: ${overlapModel.modelName || overlapModel.modelId || "?"} · threshold: ${threshold}% · within-chunk: ${overlapEnabled ? "on (non-default)" : "off (default)"} · cross-chunk: ${overlapGlobal ? "on" : "off"}`);
-  lines.push(`- Chunks: ${genChunks.length} generate questions · perspectives: ${PERSPECTIVES.map((p) => p.name).join(", ")} (dynamically selected by Stage 2 per knowledge target)`);
+  lines.push(`- Chunks: ${genChunks.length} generate questions · complexity levels: Level 1 individual / Level 2 pairwise / Level 3 multi-knowledge`);
   lines.push(`- Batch: within-chunk = one chunk; cross-chunk = ${Math.max(2, Math.min(200, Number(qOverlap.globalBatchSize) || 30))} questions`);
   lines.push("");
   lines.push("> 重合度自查已退出默认生产流程：问题生成完成后先人工审阅（Stage 4），重合度复核可在浏览区手动运行或显式启用 qOverlap。");
-  lines.push("> 本文件只保留重合度自查提示词。知识提取 / 视角规划 / 问题生成等全部运行时提示词，请在网页「设置 → 提示词库」用下拉框查看。");
+  lines.push("> 本文件只保留重合度自查提示词。Step 1/2/4/6/7/8/9 等全部运行时提示词，请在网页「设置 → 提示词库」用下拉框查看。");
   lines.push("> 下方 payload 为示例问题；运行时替换为该块/该批次实际生成的问题。");
   lines.push("");
 
@@ -100,7 +99,7 @@ function buildPromptPreview({ stem, chunks, settings, profile }) {
     info: {
       flow: "knowledge-driven",
       flowSource: "knowledge pipeline v2",
-      perspectives: PERSPECTIVES.map((p) => p.name),
+      complexityLevels: ["level1_individual", "level2_pairwise", "level3_multi_knowledge"],
       chunkCount: genChunks.length,
       lang: settings.language === "zh-CN" ? "zh-CN" : "en",
       overlap: {

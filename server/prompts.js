@@ -210,6 +210,17 @@ A knowledge point with low independent value may still be important as a support
 
 Do not use this field as an automatic exclusion rule for subsequent question planning.
 
+### 6. Evidence and Scientific Anchors
+
+For every knowledge point additionally provide:
+
+- "source_evidence": one or more exact quotations from the supplied text supporting the proposition.
+- "key_entities": a small number of important scientific entities.
+- "key_variables": scientifically meaningful variables or symbols.
+- "key_processes": important processes or mechanisms.
+
+Do not invent keywords to increase similarity. Use only anchors explicitly present in or directly denoted by the text.
+
 ## D. Scientific Knowledge Relationships
 
 Identify relationships explicitly established by the source.
@@ -221,6 +232,9 @@ For each relationship, identify:
 - source knowledge point ID.
 - target knowledge point ID.
 - relationship description.
+- "relation_type" (one of: causal, mechanistic, mathematical_transformation, quantitative, dependency, comparison, sequence, conditional, scale_transition, structural, explanatory, other).
+- "direction" (A_TO_B, B_TO_A, BIDIRECTIONAL, UNDIRECTED).
+- "evidence": one or more exact quotations supporting the relationship itself.
 
 Only include relationships that are scientifically meaningful and supported by the text.
 
@@ -262,14 +276,21 @@ Return valid JSON only, without Markdown fences. Use exactly this structure:
       "scientific_significance": "high",
       "generalizability": "general",
       "quantitative_status": "qualitative",
-      "independent_value": true
+      "independent_value": true,
+      "source_evidence": ["Exact supporting quotation from the original chunk."],
+      "key_entities": ["atmosphere"],
+      "key_variables": ["rho"],
+      "key_processes": ["mass conservation"]
     }
   ],
   "knowledge_relations": [
     {
       "source": "K1",
       "target": "K2",
-      "relationship": "The source explicitly establishes this scientific relationship."
+      "relation_type": "mathematical_transformation",
+      "direction": "A_TO_B",
+      "relationship": "The source explicitly establishes this scientific relationship.",
+      "evidence": ["Exact supporting quotation from the original chunk."]
     }
   ]
 }
@@ -279,6 +300,8 @@ Return valid JSON only, without Markdown fences. Use exactly this structure:
 - Knowledge-point IDs must be unique.
 - Use sequential IDs: K1, K2, K3, ...
 - Every relationship must reference existing knowledge-point IDs.
+- Every knowledge point should include source_evidence and scientific anchors when the text supports them.
+- Every relation should include relation_type, direction, and source evidence.
 - Use only the allowed enum values.
 - Do not add questions.
 - Do not add answers.
@@ -1234,6 +1257,18 @@ Return ONLY a JSON array of objects, one per first-round question, in English do
 [{"index": 1, "question": "follow-up question"}, ...]
 If a follow-up cannot be grounded in the fragment, omit that item. No extra text.`;
 
+const INDIVIDUAL_VALUE_ASSESSMENT_PROMPT_EN = "# Role: Scientific Knowledge Value Assessment Expert\n\n## Task\nAssess every knowledge point in the supplied Scientific Knowledge Inventory independently. Do NOT generate questions or relationships.\n\n## A. Individual Question Value\nDecide whether each knowledge point supports one meaningful standalone scientific question. Prioritize principles, concepts, mechanisms, meaningful variable relationships, quantitative relationships, mathematical formulations, assumptions/limitations, and scientifically meaningful empirical findings. Normally reject incidental details, trivial isolated values, administrative information, and steps whose meaning depends entirely on a larger mechanism. A point need not be generalizable to deserve a question.\n\n## B. Relationship Participation\nSeparately choose:\n- \"core\": scientifically meaningful and suitable as a core node in relationship analysis.\n- \"supporting_only\": not suitable for an independent question but potentially necessary in a larger relationship.\n- \"exclude\": no meaningful standalone or relationship value.\nDo not assign exclude merely because a point cannot support an independent question.\n\n## C. Grounding\nUse only the original text and inventory. Do not invent value or relationships.\n\n## D. Output\nReturn valid JSON only:\n{\"target_assessments\":[{\"target_id\":\"K1\",\"individual_question_eligible\":true,\"individual_question_value\":\"high\",\"individual_reason\":\"...\",\"relationship_role\":\"core\",\"relationship_reason\":\"...\"}]}\nReturn exactly one assessment for every knowledge point. Allowed values: high/medium/low and core/supporting_only/exclude. Do not invent IDs. No questions, answers, pairs, or groups.\n\n## Original Scientific Text\n{{text}}\n\n## Scientific Knowledge Inventory\n{{inventory}}";
+
+const PAIRWISE_RELATION_VALIDATION_PROMPT_EN = "# Role: Scientific Pairwise Relationship Validation Expert\n\n## Task\nValidate a batch of candidate relationships between pairs of scientific knowledge points. You are validating relationships, not generating questions.\n\n## A. Relationship Existence\nFor every candidate pair decide whether the original text establishes a scientifically meaningful relationship. Allowed relation types: causal, mechanistic, mathematical_transformation, quantitative, dependency, comparison, sequence, conditional, scale_transition, structural, explanatory, other. Reject pairs that merely share a topic, require external knowledge, or are speculative.\n\n## B. Direction\nAllowed: A_TO_B, B_TO_A, BIDIRECTIONAL, UNDIRECTED. Do not invent causal direction.\n\n## C. Relationship and Evidence\nWhen a relationship exists, describe the precise connection, preserve conditions, and provide one or more short exact quotations supporting the relationship itself. If no suitable quotation exists, do not approve it. Do not fabricate quotations.\n\n## D. Pairwise Question Value\nSeparately decide whether the pair deserves a Level 2 question. It normally must be scientifically meaningful, testable concisely, not repeat individual questions, and both targets must be individually eligible. A real relationship may be graph-eligible while pairwise_question_worthy=false. Supporting-only targets cannot produce standalone Level 2 questions.\n\n## E. Output\nReturn valid JSON only:\n{\"pairwise_verdicts\":[{\"candidate_id\":\"P-K1-K2\",\"relation_exists\":true,\"relation_type\":\"mathematical_transformation\",\"direction\":\"A_TO_B\",\"relationship\":\"...\",\"evidence\":[\"Exact supporting quotation.\"],\"graph_eligible\":true,\"pairwise_question_worthy\":true,\"value\":\"high\",\"reason\":\"...\"}]}\nFor rejected pairs use relation_exists=false, graph_eligible=false, pairwise_question_worthy=false, relationship=\"\", evidence=[].\nReturn exactly one verdict for every candidate_id. Do not invent candidate IDs, create pairs, generate questions, or add fields.\n\n## Original Scientific Text\n{{text}}\n\n## Scientific Knowledge Inventory\n{{inventory}}\n\n## Individual Target Assessments\n{{assessments}}\n\n## Candidate Pairs to Validate\n{{candidate_pairs}}";
+
+const MULTI_KNOWLEDGE_GROUP_VALIDATION_PROMPT_EN = "# Role: Scientific Multi-knowledge Integration Validation Expert\n\n## Task\nEvaluate candidate groups of three or more connected scientific knowledge points derived from validated pairwise relationships. Do NOT generate questions.\n\n## A. Integration Necessity\nApprove only groups that contain at least three distinct knowledge points, have a source-supported meaningful relationship structure, require the selected points to be understood together, and express one coherent process, mechanism, system behavior, or integrated relationship. Reject groups that merely combine related facts or independent questions.\n\n## B. Target Necessity\nFor every target decide whether it is necessary. Removing it must materially weaken the integrated understanding. Do not invent targets. The approved group must retain at least three necessary targets; otherwise reject the Level 3 group without converting it to Level 2.\n\n## C. Integration Structure\nAllowed: causal_chain, mechanistic_chain, convergent_process, divergent_process, coupled_processes, mathematical_derivation_chain, system_level_integration, other.\n\n## D. Integrated Understanding\nWrite one concise statement of the understanding that emerges from combining the targets. Preserve direction, conditions, and the difference between causation and mathematical dependency. It must be distinct from lower-level questions.\n\n## E. Evidence and Output\nProvide exact supporting quotations. Return valid JSON only:\n{\"integration_verdicts\":[{\"group_id\":\"M-K1-K2-K3\",\"approved\":true,\"approved_targets\":[\"K1\",\"K2\",\"K3\"],\"approved_edges\":[\"R-K1-K2\",\"R-K2-K3\"],\"integration_structure\":\"mechanistic_chain\",\"integrated_understanding\":\"...\",\"all_targets_necessary\":true,\"distinct_from_pairwise_questions\":true,\"question_value\":\"high\",\"evidence\":[\"Exact quotation.\"],\"reason\":\"...\"}]}\nFor rejected groups use approved=false, approved_targets=[], all_targets_necessary=false, distinct_from_pairwise_questions=false.\nReturn one result per group. Approved targets must belong to the candidate, approved groups need at least three targets, and approved edges must exist. Do not invent groups, edges, relationships, or fields.\n\n## Original Scientific Text\n{{text}}\n\n## Knowledge Inventory\n{{inventory}}\n\n## Validated Relationship Edges\n{{validated_edges}}\n\n## Candidate Integration Groups\n{{candidate_groups}}\n\n## Existing Individual and Pairwise Plans\n{{lower_level_plans}}";
+
+const INDIVIDUAL_QUESTION_GENERATION_PROMPT_EN = "# Role: Scientific Individual Question Generation Expert\n\n## Task\nGenerate exactly one concise, high-quality scientific question for each approved individual plan. Each plan represents one independent proposition. Do NOT generate questions for unapproved targets, combine knowledge points, generate multiple questions per plan, or add answers/explanations.\n\n## Rules\n- Match each supplied plan_id and target_id exactly.\n- Test the central scientific meaning of the proposition.\n- The supplied proposition and original text are authoritative; preserve conditions, quantities, assumptions, and limitations.\n- Do not introduce unsupported mechanisms, values, or conclusions.\n- Ask a meaningful scientific question, not trivial textual recall and not a restatement of the proposition.\n- Aim for about 8-18 words. Use one primary information target. Avoid unnecessary background and compound \"and\" requests.\n- The question must stand alone. Do not use \"according to the passage\", \"in the text\", \"as mentioned above\", \"in this chapter\", \"the author states\", figure/table/page/section references, or any document navigation.\n- Preserve established scientific terminology.\n- Return valid JSON only: [{\"plan_id\":\"I-K1\",\"question\":\"...\"}]\nReturn exactly one object per plan. No answers, reasoning, evidence, perspectives, or extra fields.\n\n## Approved Individual Question Plans\n{{individual_plans}}\n\n## Scientific Knowledge Inventory\n{{inventory}}\n\n## Original Scientific Text\n{{text}}\n\n## Question Language\n{{question_language}}";
+
+const PAIRWISE_QUESTION_GENERATION_PROMPT_EN = "# Role: Scientific Pairwise Relationship Question Generation Expert\n\n## Task\nGenerate exactly one concise scientific question for each approved pairwise plan. Each plan contains exactly two knowledge targets and one validated relationship. Test the relationship, not either definition independently. Do NOT invent targets or add extra questions.\n\n## Rules\n- Match plan_id; use exactly the two supplied targets; preserve relationship direction and conditions.\n- Focus on the connection: derivation, dependency, mechanism, conditional dependence, comparison, sequence, applicability, or source-supported causation.\n- Do not merely ask for two definitions or infer causation from association.\n- Aim for about 10-22 words. Use one question, not two subquestions; omit unnecessary background.\n- The original text and validated relationship are authoritative; preserve the exact scientific nature of the relationship.\n- The question must stand alone and must not refer to the document, passage, chapter, figure, table, or source location.\n- Return valid JSON only: [{\"plan_id\":\"P-K1-K2\",\"question\":\"...\"}]\nReturn exactly one object per approved plan. No answers, explanations, evidence, or extra fields.\n\n## Approved Pairwise Question Plans\n{{pairwise_plans}}\n\n## Scientific Knowledge Inventory\n{{inventory}}\n\n## Validated Pairwise Relationships\n{{validated_relations}}\n\n## Original Scientific Text\n{{text}}\n\n## Question Language\n{{question_language}}";
+
+const MULTI_KNOWLEDGE_QUESTION_GENERATION_PROMPT_EN = "# Role: Scientific Multi-knowledge Integration Question Generation Expert\n\n## Task\nGenerate exactly one concise question for each approved multi-knowledge plan. Each plan contains at least three targets connected by a validated relationship structure. Test the integrated understanding, not a list of facts. Do NOT invent targets or relationships.\n\n## Rules\n- Match plan_id; preserve all approved target IDs; test the approved integrated understanding and relationship structure.\n- Require multiple targets to answer adequately. Do not create a question fully answered by one pair, do not list independent facts, and do not add complexity through extra clauses.\n- Aim for about 12-26 words. State the overall scientific objective directly; ask about the integrated mechanism/process/system behavior.\n- Preserve relationship direction, conditions, assumptions, quantitative relationships, and source-supported causality/dependency.\n- Do not introduce external science or conclusions.\n- The question must stand alone and must not refer to the passage, document, chapter, previous section, figures, tables, or the author's discussion.\n- Return valid JSON only: [{\"plan_id\":\"M-K1-K2-K3\",\"question\":\"...\"}]\nReturn exactly one question per approved plan. No answers, reasoning, explanations, evidence, or extra fields.\n\n## Approved Multi-knowledge Integration Plans\n{{integration_plans}}\n\n## Scientific Knowledge Inventory\n{{inventory}}\n\n## Validated Relationship Network\n{{validated_relations}}\n\n## Original Scientific Text\n{{text}}\n\n## Question Language\n{{question_language}}\n>>>END";
+
 /** 从 LLM 输出中提取 JSON（容忍 ```json 围栏、前后杂讯、思考标签） */
 function extractJson(text) {
   const { extractJsonFromLLMOutput } = require("./llm-util");
@@ -1262,6 +1297,12 @@ module.exports = {
   PERSPECTIVE_PLANNING_PROMPT_ZH,
   KNOWLEDGE_QUESTION_PROMPT_EN,
   KNOWLEDGE_QUESTION_PROMPT_ZH,
+  INDIVIDUAL_VALUE_ASSESSMENT_PROMPT_EN,
+  PAIRWISE_RELATION_VALIDATION_PROMPT_EN,
+  MULTI_KNOWLEDGE_GROUP_VALIDATION_PROMPT_EN,
+  INDIVIDUAL_QUESTION_GENERATION_PROMPT_EN,
+  PAIRWISE_QUESTION_GENERATION_PROMPT_EN,
+  MULTI_KNOWLEDGE_QUESTION_GENERATION_PROMPT_EN,
   jsonBlock,
   // 检查/辅助阶段
   QCHECK_PROMPT,

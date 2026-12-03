@@ -75,7 +75,19 @@ const DEFAULT_SETTINGS = {
     },
   },
   pipeline: {
-    questionGen: { enabled: true, modelKey: "primary" }, // 三阶段生成（Stage 1→2→3）共用 primary
+    architecture: "complexity", // complexity=十步复杂度架构；legacy=旧三视角实现（仅兼容）
+    questionGen: { enabled: true, modelKey: "primary" },
+    relationshipAnalysis: {
+      enabled: true,
+      modelKey: "primary",
+      pairBatchSize: 20,
+      maxPairCandidates: 100,
+      maxNeighborsPerTarget: 6,
+      multiBatchSize: 8,
+      maxGroupSize: 5,
+      maxMultiGroups: 20,
+    },
+    generation: { individual: true, pairwise: true, multiKnowledge: true, maxConcurrency: 1 },
     factualFlow: {}, // 旧架构遗留键（已废弃，仅占位避免未知键告警）
     questionCheck: { enabled: true, modelKey: "judge", threshold: 4, batchSize: 8 },
     formatCheck: { enabled: true, modelKey: "judge", batchSize: 16 }, // 问题格式自查（LLM）：判问题能否脱离来源文本独立成立（规则式自查恒在，零 LLM）

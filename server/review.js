@@ -123,6 +123,12 @@ function statsMarkdown(stats) {
       lines.push(`| ${name} | ${g.generated} | ${g.kept} | ${g.excluded} | ${g.overlapFlagged} | ${g.sampleAvg ?? "-"} |`);
     }
   }
+  if (stats.byComplexity) {
+    lines.push("");
+    lines.push("| Complexity | Generated | Kept | Excluded |");
+    lines.push("|---|---|---|---|");
+    for (const [name, g] of Object.entries(stats.byComplexity)) lines.push(`| ${name} | ${g.generated} | ${g.kept} | ${g.excluded} |`);
+  }
   if (stats.manualReview && (stats.manualReview.accepted || stats.manualReview.rejected || stats.manualReview.edited)) {
     lines.push("");
     lines.push(`- Manual review: ${stats.manualReview.accepted} accepted, ${stats.manualReview.rejected} rejected, ${stats.manualReview.edited} edited, ${stats.manualReview.pending} pending`);
@@ -187,7 +193,8 @@ function reviewMarkdown({ stem, inputPath, chunks, questions, gaPairs, stats, kn
     const qs = byChunk.get(c.index) || [];
     const kept = qs.filter((q) => !q.excluded).length;
     const kRow = knowledgeByChunk.get(c.index);
-    const kpNote = kRow ? ` · ${kRow.points.length} knowledge points (quota ${kRow.quota}) · ${kRow.planItems.length} plan items` : "";
+    const cs = kRow && kRow.plan && kRow.plan.candidateStatistics;
+    const kpNote = kRow ? ` · ${kRow.points.length} knowledge points (quota ${kRow.quota})${cs ? ` · pairs ${cs.pairCandidates}, edges ${cs.validatedEdges}, groups ${cs.multiGroupCandidates}` : ""}` : "";
     lines.push(`- Chunk ${c.index} - ${compactSections(c)} (kept ${kept}/${qs.length} questions)${kpNote}`);
   });
   if (orphans.length) lines.push(`- (${orphans.length} question(s) could not be matched to a chunk; listed at the end)`);
@@ -225,19 +232,33 @@ function reviewMarkdown({ stem, inputPath, chunks, questions, gaPairs, stats, kn
       }
       // ---- Stage 2 判断：视角规划 ----
       lines.push("");
-      lines.push(`### Stage 2 - Perspective Plan (${(kRow.planItems || []).length} plan items, ${(kRow.excludedTargets || []).length} excluded targets)`);
+      const plan = kRow.plan || {};
+      const cs = plan.candidateStatistics || {};
+      lines.push(`### Step 2-6 - Complexity Relationship Plan`);
       lines.push("");
-      lines.push("| Knowledge targets | Candidate perspectives (value) | Recommended (executed by Stage 3) | Integrated understanding |");
+      lines.push(`- Individual eligible: ${cs.eligibleIndividualTargets ?? "—"} · relationship nodes: ${cs.relationshipNodes ?? "—"} · excluded: ${(plan.individualAssessments || []).filter((a) => a.relationshipRole === "exclude").length}`);
+      lines.push(`- Candidate pairs: ${cs.pairCandidates ?? 0} · validated edges: ${cs.validatedEdges ?? 0} · approved Level 2 plans: ${(plan.pairwiseRelations || []).filter((v) => v.pairwiseQuestionWorthy).length}`);
+      lines.push(`- Multi groups: ${cs.multiGroupCandidates ?? 0} · approved Level 3 plans: ${cs.approvedGroups ?? 0}`);
+      lines.push("");
+      lines.push("| Target | Individual eligible | Value | Relationship role |");
       lines.push("|---|---|---|---|");
-      for (const item of kRow.planItems || []) {
-        const cand = (item.candidatePerspectives || []).map((cp) => `${cp.perspective}(${cp.value})`).join(", ") || "—";
-        const rec = (item.recommendedPerspectives || []).join(", ") || "—";
-        const iu = item.integratedUnderstanding ? mdCell(item.integratedUnderstanding).slice(0, 180) : "—";
-        lines.push(`| ${(item.knowledgeTargets || []).join(", ")} | ${cand} | ${rec} | ${iu} |`);
+      for (const a of plan.individualAssessments || []) {
+        lines.push(`| ${a.targetId} | ${a.individualQuestionEligible ? "yes" : "no"} | ${a.individualQuestionValue} | ${a.relationshipRole} |`);
       }
-      if ((kRow.excludedTargets || []).length) {
+      if ((plan.pairwiseRelations || []).length) {
         lines.push("");
-        for (const e of kRow.excludedTargets) lines.push(`- Excluded: ${e.knowledgeTarget} — ${mdCell(e.reason)}`);
+        lines.push("| Candidate | Relation exists | Graph eligible | Pairwise question | Type |");
+        lines.push("|---|---|---|---|---|");
+        for (const v of plan.pairwiseRelations) lines.push(`| ${v.candidateId} | ${v.relationExists ? "yes" : "no"} | ${v.graphEligible ? "yes" : "no"} | ${v.pairwiseQuestionWorthy ? "yes" : "no"} | ${v.relationType || "—"} |`);
+      }
+      if ((plan.integratedGroups || []).length) {
+        lines.push("");
+        lines.push("| Group | Approved | Targets | Structure |");
+        lines.push("|---|---|---|---|");
+        for (const g of plan.integratedGroups) lines.push(`| ${g.groupId} | ${g.approved ? "yes" : "no"} | ${(g.approvedTargets || []).join(", ") || "—"} | ${g.integrationStructure || "—"} |`);
+      }
+      if (!plan.individualAssessments) {
+        for (const e of kRow.excludedTargets || []) lines.push(`- Excluded: ${e.knowledgeTarget} — ${mdCell(e.reason)}`);
       }
       lines.push("");
     }
@@ -255,9 +276,10 @@ function reviewMarkdown({ stem, inputPath, chunks, questions, gaPairs, stats, kn
     qs.forEach((q, i) => {
       const mark = q.excluded ? "❌ " : "";
       const ga = q.perspective || q.gaPair || "general";
+      const cx = q.complexityLevel ? `L${q.complexityLevel} ${q.complexityType || ""}` : ga;
       const targets = Array.isArray(q.knowledgeTargets) && q.knowledgeTargets.length ? ` **[targets: ${q.knowledgeTargets.join(", ")}]**` : "";
       const reviewMark = q.manualReview === "accepted" ? " ✅ accepted" : q.manualReview === "rejected" ? " 🚫 rejected (manual)" : q.manualReview === "edited" ? " ✏️ edited" : "";
-      lines.push(`${i + 1}. ${mark}**[GA: ${ga}]**${targets}${reviewMark} ${q.question}`);
+      lines.push(`${i + 1}. ${mark}**[${cx}]**${targets}${reviewMark} ${q.question}`);
       lines.push(`   - chunk: Chunk ${q.chunkIndex ?? c.index} · Q-check: ${qcheckChip(q)}${overlapChip(q)}${overlapGlobalChip(q)}${sampleChip(q)}${q.formatCheck && q.formatCheck.ok === false ? ` · format: ✗ ${(q.formatCheck.hits || []).join("; ")}` : ""}${q.formatLlm && q.formatLlm.keep === false ? ` · formatLLM: ✗ ${q.formatLlm.issue || ""}${q.formatLlm.reason ? ` (${q.formatLlm.reason})` : ""}` : ""}${q.excluded ? ` · excluded (${q.excludedBy === "format" ? "format (rule)" : q.excludedBy === "formatLlm" ? "format (LLM)" : q.excludedBy === "overlap" ? "overlap" : q.excludedBy === "overlapGlobal" ? "cross-chunk overlap" : q.excludedBy === "orphan" ? "orphan follow-up" : q.excludedBy === "manual" ? "manual review" : "Q-check"})` : ""}`);
     });
     lines.push("");
@@ -266,7 +288,7 @@ function reviewMarkdown({ stem, inputPath, chunks, questions, gaPairs, stats, kn
     lines.push("---");
     lines.push("");
     lines.push(`## Questions not matched to any chunk (${orphans.length})`);
-    orphans.forEach((q, i) => lines.push(`${i + 1}. ${q.excluded ? "❌ " : ""}**[GA: ${q.gaPair || "general"}]** ${q.question} · ${qcheckChip(q)}`));
+    orphans.forEach((q, i) => lines.push(`${i + 1}. ${q.excluded ? "❌ " : ""}**[${q.complexityLevel ? `L${q.complexityLevel} ${q.complexityType || ""}` : q.gaPair || "general"}]** ${q.question} · ${qcheckChip(q)}`));
     lines.push("");
   }
   return lines.join("\n");

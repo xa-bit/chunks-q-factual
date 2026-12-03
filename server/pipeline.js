@@ -50,6 +50,12 @@ const {
   KNOWLEDGE_ANALYSIS_PROMPT_EN,
   PERSPECTIVE_PLANNING_PROMPT_EN,
   KNOWLEDGE_QUESTION_PROMPT_EN,
+  INDIVIDUAL_VALUE_ASSESSMENT_PROMPT_EN,
+  PAIRWISE_RELATION_VALIDATION_PROMPT_EN,
+  MULTI_KNOWLEDGE_GROUP_VALIDATION_PROMPT_EN,
+  INDIVIDUAL_QUESTION_GENERATION_PROMPT_EN,
+  PAIRWISE_QUESTION_GENERATION_PROMPT_EN,
+  MULTI_KNOWLEDGE_QUESTION_GENERATION_PROMPT_EN,
   extractJson,
   fillTemplate,
   gaInstructionBlock,
@@ -58,7 +64,8 @@ const {
 } = require("./prompts");
 const { autoEvidence, normText, questionChunkContent, seededShuffle, batchesOf } = require("./qutil");
 const { ROLE_LABELS, PERSPECTIVES, resolvePerspectiveDef, PERSPECTIVE_LABELS } = require("./ga");
-const { knowledgeQuotaFor, runKnowledgeStagesForChunk, preambleFor } = require("./knowledge");
+const { knowledgeQuotaFor, preambleFor } = require("./knowledge");
+const { runComplexityStagesForChunk, buildPlans } = require("./complexity");
 const { chunksStem, outputPaths } = require("./scanner");
 const { loadChunksFile, loadQuestionsFile, writeReviewFile } = require("./review");
 const { buildAuditData, writeAuditFiles } = require("./audit");
@@ -213,6 +220,11 @@ function toQuestionRow(q, i, stem) {
     label: q.label || "",
     gaPair: q.gaPair || q.perspective || "general",
     perspective: q.perspective || q.gaPair || "general",
+    complexityLevel: Number.isInteger(q.complexityLevel) ? q.complexityLevel : null,
+    complexityType: q.complexityType || null,
+    planId: q.planId || null,
+    relationIds: Array.isArray(q.relationIds) ? q.relationIds : [],
+    groupId: q.groupId || null,
     knowledgeTargets: Array.isArray(q.knowledgeTargets) ? q.knowledgeTargets : [],
     manualReview: q.manualReview || null, // null=未审阅 | accepted | rejected | edited
     track: q.track === "math" ? "math" : "non-math",
@@ -315,7 +327,7 @@ function loadKnowledgeCache(file, chunkIndex) {
 }
 
 /** 统计表单构造：总计数 + 各视角计数 + 审阅状态 + 抽样汇总 */
-function buildStats({ questions, gaPairNames, sampleSummary }) {
+function buildStats({ questions, gaPairNames, sampleSummary, planStats = null }) {
   const byGa = {};
   for (const name of gaPairNames) {
     byGa[name] = { generated: 0, kept: 0, excluded: 0, overlapFlagged: 0, overlapGlobalFlagged: 0, sampled: 0, sampleScoreSum: 0 };
@@ -341,6 +353,17 @@ function buildStats({ questions, gaPairNames, sampleSummary }) {
   const overlapFlagged = (questions || []).filter((q) => q.qOverlap && q.qOverlap.keep === false).length;
   const overlapGlobalChecked = (questions || []).filter((q) => q.qOverlapGlobal).length;
   const overlapGlobalFlagged = (questions || []).filter((q) => q.qOverlapGlobal && q.qOverlapGlobal.keep === false).length;
+  const byComplexity = {
+    level1_individual: { generated: 0, kept: 0, excluded: 0 },
+    level2_pairwise: { generated: 0, kept: 0, excluded: 0 },
+    level3_multi_knowledge: { generated: 0, kept: 0, excluded: 0 },
+  };
+  for (const q of questions || []) {
+    const key = q.complexityLevel === 2 ? "level2_pairwise" : q.complexityLevel === 3 ? "level3_multi_knowledge" : "level1_individual";
+    byComplexity[key].generated++;
+    if (q.excluded) byComplexity[key].excluded++;
+    else byComplexity[key].kept++;
+  }
   const byTrack = { math: { generated: 0, kept: 0, excluded: 0 }, "non-math": { generated: 0, kept: 0, excluded: 0 } };
   const byTurn = {};
   const manualReview = { accepted: 0, rejected: 0, edited: 0, pending: 0 };
@@ -374,6 +397,11 @@ function buildStats({ questions, gaPairNames, sampleSummary }) {
     overlapGlobalChecked,
     overlapGlobalFlagged,
     manualReview,
+    byComplexity,
+    relationshipStatistics: planStats || {
+      candidatePairs: 0, validatedPairs: 0, rejectedPairs: 0, approvedPairQuestions: 0,
+      candidateIntegrationGroups: 0, approvedIntegrationGroups: 0, rejectedIntegrationGroups: 0,
+    },
     byTrack,
     byTurn,
     byGa,
@@ -483,8 +511,12 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
   const promptAudit = {
     stages: {
       knowledgeAnalysis: KNOWLEDGE_ANALYSIS_PROMPT_EN,
-      perspectivePlanning: PERSPECTIVE_PLANNING_PROMPT_EN,
-      knowledgeGeneration: KNOWLEDGE_QUESTION_PROMPT_EN,
+      individualAssessment: INDIVIDUAL_VALUE_ASSESSMENT_PROMPT_EN,
+      pairValidation: PAIRWISE_RELATION_VALIDATION_PROMPT_EN,
+      multiValidation: MULTI_KNOWLEDGE_GROUP_VALIDATION_PROMPT_EN,
+      individualGeneration: INDIVIDUAL_QUESTION_GENERATION_PROMPT_EN,
+      pairwiseGeneration: PAIRWISE_QUESTION_GENERATION_PROMPT_EN,
+      multiGeneration: MULTI_KNOWLEDGE_QUESTION_GENERATION_PROMPT_EN,
     },
     instances: [], // {chunkIndex, stage, chars, quota, premiseChars, md5}
     samples: [], // 每阶段的首个完整实例，供审计报告展示
@@ -515,7 +547,7 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
     `读取分块 ${path.basename(chunksPath)}：共 ${chunkRows.length} 块` +
       (selection.requested.length ? `；按选择只处理 ${chunks.length} 块（${selection.requested.join(", ")}）` : `；处理全部 ${chunks.length} 块`) +
       `（生成问题 ${genCount} 块，跳过 ${chunks.length - genCount} 块）` +
-      `；知识驱动管线：每 ${quotaN} 字符约 1 个知识点（引导值）→ Stage 2 视角规划决定最终问题数`
+      `；复杂度驱动管线：每 ${quotaN} 字符约 1 个知识点（引导值）→ 个体评估 + 关系图决定 Level 1/2/3`
   );
 
   // 1. 模型服务预检：服务未启动/已僵死/显存被 ctx 池占满时，用明确报错拦住队列。
@@ -533,7 +565,7 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
   const overlapEnabled = !!(settings.pipeline.qOverlap.enabled && overlapModel && overlapModel.endpoint);
   const overlapThreshold = Math.max(10, Math.min(100, Number(settings.pipeline.qOverlap.threshold) || 70));
   log(
-    `Stage 流程：Stage 1 知识提取 → Stage 2 视角规划（descriptive/relational/integrative 动态选择）→ Stage 3 问题生成 → Stage 4 人工审阅` +
+    `Step 流程：1 知识提取 → 2 个体评估 → 3 配对候选 → 4 关系验证 → 5 多知识组发现 → 6 整合验证 → 7/8/9 三分支问题生成 → 10 格式检查 → 人工审阅` +
       `${overlapEnabled ? `；重合度自查已启用（阈值 ${overlapThreshold}%，非默认配置）` : "；重合度自查默认关闭（生成后可直接人工审阅，重合度复核可在浏览区手动运行）"}`
   );
   const items = [];
@@ -617,21 +649,17 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
     let stageError = "";
     for (let attempt = 1; attempt <= 2 && !stageResult && !stop.stopped; attempt++) {
       try {
-        stageResult = await runKnowledgeStagesForChunk({
+        stageResult = await runComplexityStagesForChunk({
           chunk,
           settings,
           model: qModel,
           contextPreamble: preamble,
-          knowledgeCache: loadKnowledgeCache(knowledgeFile, chunk.index), // Stage 2 已完成时复用（重跑只重跑 Stage 3）
           tokens,
           onUsage: (u, fr, stage) => recordUsage(chunkTok, `${stage}`, u, fr),
           log,
           stop,
           signal,
         });
-        if (!stageResult.usedCache && !stop.stopped) {
-          writeKnowledgeCache(knowledgeFile, chunk.index, { inventory: stageResult.inventory, plan: { planItems: stageResult.planItems, excludedTargets: stageResult.plan.excludedTargets } });
-        }
       } catch (e) {
         if (stop.stopped) break;
         stageError = e.message;
@@ -646,9 +674,23 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
       log(`  块 ${i + 1} 标记为生成失败（不写入分块缓存，重跑时重试整块）${stageError ? `：${stageError}` : ""}`);
       continue;
     }
-    recordPromptInstance({ chunk, stage: "知识提取", chars: body.length, quota, premiseChars: preamble.length, prompt: stageResult.prompts.analysis });
-    recordPromptInstance({ chunk, stage: "视角规划", chars: body.length, quota, premiseChars: 0, prompt: stageResult.prompts.planning });
-    recordPromptInstance({ chunk, stage: "问题生成", chars: body.length, quota, premiseChars: preamble.length, prompt: stageResult.prompts.generation });
+    const branchFailures = Object.entries(stageResult.status || {}).filter(([k, v]) => (v === "failed" || v === "partial") && ["individual_generation","pairwise_generation","multi_generation","pair_validation","multi_validation"].includes(k));
+    if (branchFailures.length) {
+      chunkGenFailed = true;
+      log(`  块 ${i + 1} 分支失败/部分结果：${branchFailures.map(([k]) => k).join(", ")}（不写该块完整缓存，重跑可重试失败分支）`);
+    }
+    const promptStages = [
+      ["知识提取", stageResult.prompts.analysis, preamble.length],
+      ["个体价值评估", stageResult.prompts.assessment, 0],
+      ["成对关系验证", stageResult.prompts.pairValidation, 0],
+      ["多知识整合验证", stageResult.prompts.multiValidation, 0],
+      ["个体问题生成", stageResult.prompts.individualGeneration, preamble.length],
+      ["成对问题生成", stageResult.prompts.pairwiseGeneration, preamble.length],
+      ["多知识问题生成", stageResult.prompts.multiGeneration, preamble.length],
+    ];
+    for (const [stage, prompt, premiseChars] of promptStages) {
+      if (prompt) recordPromptInstance({ chunk, stage, chars: body.length, quota, premiseChars, prompt });
+    }
 
     // ---- 候选问题入池（溯源保证 + 证据自动回定位） ----
     const chunkQuestions = [];
@@ -662,26 +704,37 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
         chunkQuestions.push({
           question: it.question,
           label: "",
-          perspective: it.perspective,
-          gaPair: it.perspective, // gaPair 镜像主视角（下游契约沿用）
+          perspective: it.perspective, // deprecated compatibility alias
+          gaPair: it.perspective, // deprecated compatibility alias (q-a/UI legacy)
+          complexityLevel: it.complexityLevel,
+          complexityType: it.complexityType,
+          planId: it.planId,
+          relationIds: it.relationIds || [],
+          groupId: it.groupId || null,
           knowledgeTargets: it.knowledgeTargets,
           track: it.track || "non-math",
           turn: 1,
-          tempId: `t${chunk.index}-${it.perspective}-${seq}`,
+          tempId: `t${chunk.index}-${it.planId || it.perspective}-${seq}`,
           parentTemp: null,
           chunkIndex: chunk.index,
           chunkName,
           chunkContent: content,
-          evidence: ev ? { id: `e${chunk.index}-${it.perspective}-${seq}`, quote: ev, auto: true } : null,
+          evidence: ev ? { id: `e${chunk.index}-${it.planId || it.perspective}-${seq}`, quote: ev, auto: true } : null,
         });
       }
+      const genTokens = ["individualGeneration", "pairwiseGeneration", "multiGeneration"].map((k) => stageResult.stageTokens[k]).filter(Boolean);
+      const genCalls = genTokens.reduce((n, t) => n + t.calls, 0);
       assignQuestionShares(
-        stageResult.stageTokens.generation.calls
-          ? { prompt_tokens: stageResult.stageTokens.generation.promptTokens, completion_tokens: stageResult.stageTokens.generation.completionTokens, total_tokens: stageResult.stageTokens.generation.totalTokens }
+        genCalls
+          ? {
+              prompt_tokens: genTokens.reduce((n, t) => n + t.promptTokens, 0),
+              completion_tokens: genTokens.reduce((n, t) => n + t.completionTokens, 0),
+              total_tokens: genTokens.reduce((n, t) => n + t.totalTokens, 0),
+            }
           : null,
         chunkQuestions
       );
-      if (noEvidence) log(`  块 ${i + 1} Stage 3：${noEvidence} 问未能自动回定位证据（保留问题，evidence=null）`);
+      if (noEvidence) log(`  块 ${i + 1} 问题生成：${noEvidence} 问未能自动回定位证据（保留问题，evidence=null）`);
     }
     // Stage 1/2 归档（合并写知识清单 / 视角规划文件）
     knowledgeRows.push({
@@ -691,12 +744,16 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
       overview: stageResult.inventory.overview,
       points: stageResult.inventory.points,
       relations: stageResult.inventory.relations,
-      planItems: stageResult.planItems,
-      excludedTargets: stageResult.plan.excludedTargets,
-      tokens: {
-        analysis: { calls: stageResult.stageTokens.analysis.calls, totalTokens: stageResult.stageTokens.analysis.totalTokens },
-        planning: { calls: stageResult.stageTokens.planning.calls, totalTokens: stageResult.stageTokens.planning.totalTokens },
-      },
+      assessment: stageResult.assessment,
+      plan: stageResult.plan,
+      pairCandidates: stageResult.pairCandidates,
+      pairVerdicts: stageResult.pairVerdicts,
+      graph: stageResult.graph,
+      multiCandidates: stageResult.multiCandidates,
+      integrationVerdicts: stageResult.integrationVerdicts,
+      planItems: [], // deprecated compatibility field
+      excludedTargets: stageResult.assessment.excludedTargets,
+      tokens: Object.fromEntries(Object.entries(stageResult.stageTokens).map(([k, v]) => [k, { calls: v.calls, totalTokens: v.totalTokens }])),
     });
 
     // ---- 系列合并（问1）：证据相同的多个问题合并为一条支持追问的系列链 ----
@@ -710,10 +767,10 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(q);
       }
-      const RANK = { descriptive: 0, relational: 1, integrative: 2 };
+      const RANK = { 1: 0, 2: 1, 3: 2 };
       for (const members of groups.values()) {
         if (members.length < 2) continue;
-        members.sort((a, b) => (RANK[a.perspective] ?? 1) - (RANK[b.perspective] ?? 1));
+        members.sort((a, b) => (RANK[a.complexityLevel] ?? 1) - (RANK[b.complexityLevel] ?? 1));
         const seriesId = `s${chunk.index}-${++seriesCount}`;
         members.forEach((q, j) => {
           q.seriesId = seriesId;
@@ -726,7 +783,7 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
           }
         });
       }
-      if (seriesCount) log(`  块 ${i + 1} 系列合并：${seriesCount} 条系列（同证据问题按视角深入顺序串链）`);
+      if (seriesCount) log(`  块 ${i + 1} 系列合并：${seriesCount} 条系列（同证据问题按 Level 1→2→3 顺序串链）`);
     }
 
     // ---- 多轮追问（multiTurn，选链 + 轮次判定）：仅数学轨问题、或证据句实际调用了
@@ -780,6 +837,11 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
                   label: "",
                   perspective: parent.perspective,
                   gaPair: parent.gaPair,
+                  complexityLevel: parent.complexityLevel,
+                  complexityType: parent.complexityType,
+                  planId: parent.planId,
+                  relationIds: parent.relationIds || [],
+                  groupId: parent.groupId || null,
                   knowledgeTargets: parent.knowledgeTargets,
                   track: parent.track || "non-math",
                   turn: round + 1,
@@ -1098,6 +1160,16 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
   if (stop.stopped) stats.partial = true;
 
   // 4. 落盘（每个问题行必须携带来源块 index/name/content，见 toQuestionRow 的强校验）
+  // 输出顺序：Level 1 → Level 2 → Level 3（同层保持计划/生成顺序；追问跟随父问题）
+  questions.sort((a, b) => {
+    const ca = Number(a.chunkIndex) || 0;
+    const cb = Number(b.chunkIndex) || 0;
+    if (ca !== cb) return ca - cb;
+    const la = Number(a.complexityLevel) || 1;
+    const lb = Number(b.complexityLevel) || 1;
+    if (la !== lb) return la - lb;
+    return String(a.planId || "").localeCompare(String(b.planId || ""));
+  });
   const rows = questions.map((q, i) => toQuestionRow(q, i, stem));
   // followTo 由临时 id 解析为最终问题 id（父问题在 -q-all 中即使被剔除也可定位）
   const idByTemp = new Map(rows.map((r) => [r.tempId, r.id]).filter(([k]) => k));
@@ -1312,7 +1384,18 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
   stats.excluded = rows.filter((r) => r.excluded).length;
   const keptRows = rows.filter((r) => !r.excluded);
   const perspectiveNames = [...new Set([...PERSPECTIVES.map((p) => p.name), ...rows.map((r) => r.gaPair)])];
-  const fullStats = buildStats({ questions: rows, gaPairNames: perspectiveNames, sampleSummary });
+  const relationStats = {
+    candidatePairs: knowledgeRows.reduce((n, k) => n + (k.plan?.candidateStatistics?.pairCandidates || 0), 0),
+    validatedPairs: knowledgeRows.reduce((n, k) => n + (k.plan?.candidateStatistics?.validatedEdges || 0), 0),
+    rejectedPairs: 0,
+    approvedPairQuestions: knowledgeRows.reduce((n, k) => n + (k.plan?.candidateStatistics?.pairCandidates || 0) - (k.plan?.candidateStatistics?.validatedEdges || 0), 0),
+    candidateIntegrationGroups: knowledgeRows.reduce((n, k) => n + (k.plan?.candidateStatistics?.multiGroupCandidates || 0), 0),
+    approvedIntegrationGroups: knowledgeRows.reduce((n, k) => n + (k.plan?.candidateStatistics?.approvedGroups || 0), 0),
+    rejectedIntegrationGroups: knowledgeRows.reduce((n, k) => n + (k.plan?.candidateStatistics?.multiGroupCandidates || 0) - (k.plan?.candidateStatistics?.approvedGroups || 0), 0),
+  };
+  relationStats.rejectedPairs = relationStats.candidatePairs - relationStats.validatedPairs;
+  relationStats.approvedPairQuestions = knowledgeRows.reduce((n, k) => n + (k.pairVerdicts || []).filter((v) => v.pairwiseQuestionWorthy).length, 0);
+  const fullStats = buildStats({ questions: rows, gaPairNames: perspectiveNames, sampleSummary, planStats: relationStats });
   fullStats.tokens = { ...tokens, byStage: { ...tokens.byStage }, byChunk: tokensByChunk };
   const writeJsonl = (file, list) => fs.writeFileSync(file, list.map((r) => JSON.stringify(r)).join("\n") + (list.length ? "\n" : ""), "utf8");
   // Stage 1/2 中间产物落盘（供独立检视每个阶段的结果）
@@ -1322,8 +1405,7 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
     knowledgeRows.map((k) => ({
       chunkIndex: k.chunkIndex,
       chunkName: k.chunkName,
-      planItems: k.planItems,
-      excludedTargets: k.excludedTargets,
+      ...(k.plan || {}),
       tokens: k.tokens,
     }))
   );
@@ -1376,16 +1458,22 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
 
   const byGa = {};
   for (const r of keptRows) byGa[r.gaPair] = (byGa[r.gaPair] || 0) + 1;
-  // 工作流状态：生成完成即进入人工审阅（Stage 4）；重合度复核/完成审阅由浏览区手动推进
+  const stageKeys = ["knowledge_extraction","individual_assessment","pair_candidate_screening","pair_validation","multi_candidate_discovery","multi_validation","individual_generation","pairwise_generation","multi_generation"];
+  const aggregateStage = (key) => {
+    const vals = knowledgeRows.map((k) => k.plan?.stageStatus?.[key]).filter(Boolean);
+    if (!vals.length) return "not_started";
+    if (vals.every((v) => v === "completed")) return "completed";
+    if (vals.some((v) => v === "failed")) return "failed";
+    if (vals.some((v) => v === "partial")) return "partial";
+    return "not_started";
+  };
+  const workflowStages = Object.fromEntries(stageKeys.map((k) => [k, { status: aggregateStage(k) }]));
+  workflowStages.format_check = { status: settings.pipeline.formatCheck?.enabled !== false ? "completed" : "skipped" };
+  workflowStages.manual_review = { status: "pending", accepted: 0, rejected: 0, edited: 0 };
   const workflow = {
     status: "awaiting_manual_review",
-    stages: {
-      knowledge_analysis: { status: "completed", chunks: knowledgeRows.length, knowledgePoints: knowledgeRows.reduce((n, k) => n + k.points.length, 0), quotaN },
-      perspective_planning: { status: "completed", planItems: knowledgeRows.reduce((n, k) => n + k.planItems.length, 0), excludedTargets: knowledgeRows.reduce((n, k) => n + k.excludedTargets.length, 0) },
-      question_generation: { status: "completed", candidates: rows.length },
-      manual_review: { status: "pending", accepted: 0, rejected: 0, edited: 0 },
-    },
-    overlapAudit: null, // 手动重合度复核完成后由 overlapcheck 更新
+    stages: workflowStages,
+    overlapAudit: null,
     updatedAt: nowIso(),
   };
   fs.writeFileSync(
@@ -1393,8 +1481,9 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
     JSON.stringify(
       {
         tool: "chunks-q",
-        version: 2,
-        pipeline: "knowledge-driven",
+        version: 3,
+        pipeline: "complexity-driven",
+        schemaVersion: 1,
         stem,
         input: chunksPath,
         outDir,
@@ -1411,16 +1500,22 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
           sample: settings.pipeline.sampleCheck.enabled ? sampleModel && sampleModel.modelName : null,
         },
         promptMd5: {
-          knowledgeAnalysis: md5(KNOWLEDGE_ANALYSIS_PROMPT_EN),
-          perspectivePlanning: md5(PERSPECTIVE_PLANNING_PROMPT_EN),
-          knowledgeGeneration: md5(KNOWLEDGE_QUESTION_PROMPT_EN),
+          knowledgeExtraction: md5(KNOWLEDGE_ANALYSIS_PROMPT_EN),
+          individualAssessment: md5(INDIVIDUAL_VALUE_ASSESSMENT_PROMPT_EN),
+          pairValidation: md5(PAIRWISE_RELATION_VALIDATION_PROMPT_EN),
+          multiValidation: md5(MULTI_KNOWLEDGE_GROUP_VALIDATION_PROMPT_EN),
+          individualGeneration: md5(INDIVIDUAL_QUESTION_GENERATION_PROMPT_EN),
+          pairwiseGeneration: md5(PAIRWISE_QUESTION_GENERATION_PROMPT_EN),
+          multiGeneration: md5(MULTI_KNOWLEDGE_QUESTION_GENERATION_PROMPT_EN),
         },
         taskConfig: settings.taskConfig,
         tokens: fullStats.tokens,
         docProfile: profile,
         logicTree: upstreamLogicTree,
-        perspectives: PERSPECTIVES.map((p) => ({ name: p.name, prompt: p.prompt, label: p.label })),
-        quota: { mode: "character-to-knowledge-point", knowledgePointLength: quotaN, note: "配额引导 Stage 1 知识点提取；最终问题数由 Stage 2 视角规划决定" },
+        legacyPerspectives: PERSPECTIVES.map((p) => ({ name: p.name, prompt: p.prompt, label: p.label })),
+        quota: { mode: "character-to-knowledge-point", knowledgePointLength: quotaN, note: "配额只引导 Step 1 知识提取；问题数由个体评估与关系图决定" },
+        relationshipStatistics: fullStats.relationshipStatistics,
+        byComplexity: fullStats.byComplexity,
         refCount: (meta && meta.refCount) ?? null,
         counts: { ...stats, byGa },
         gaUsed: [...new Set(rows.map((r) => r.gaPair))],
@@ -1479,7 +1574,8 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
     logicTree: upstreamLogicTree,
     workflow,
     knowledgePoints: knowledgeRows.reduce((n, k) => n + k.points.length, 0),
-    planItems: knowledgeRows.reduce((n, k) => n + k.planItems.length, 0),
+    complexityPlans: knowledgeRows.length,
+    planItems: knowledgeRows.length, // legacy count alias
   };
 }
 

@@ -58,7 +58,7 @@ function stageMaxTokens(model, estimateOut) {
  * 校验并规范化 Stage 1 输出。无效项剔除并记录原因；整个结构不可用时报错（调用方决定重试/失败）。
  * @returns {{overview, points: Array, relations: Array, dropped: string[]}}
  */
-function normalizeInventory(parsed, { log = () => {} } = {}) {
+function normalizeInventory(parsed, { log = () => {}, text = "" } = {}) {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("Stage 1 输出不是 JSON 对象");
   }
@@ -92,6 +92,18 @@ function normalizeInventory(parsed, { log = () => {} } = {}) {
     if (!SIGNIFICANCE_VALUES.has(sig)) dropped.push(`${id}: scientific_significance 无效（${sig || "空"}）`);
     if (!GENERALIZABILITY_VALUES.has(gen)) dropped.push(`${id}: generalizability 无效（${gen || "空"}）`);
     if (!QUANTITATIVE_STATUS_VALUES.has(qs)) dropped.push(`${id}: quantitative_status 无效（${qs || "空"}）`);
+    const sourceText = String(text || "").replace(/\s+/g, " ").trim();
+    const evidence = (Array.isArray(p.source_evidence) ? p.source_evidence : [])
+      .map((x) => String(x || "").trim())
+      .filter(Boolean)
+      .filter((x) => {
+        if (!sourceText) return true;
+        return sourceText.includes(x.replace(/\s+/g, " ").trim());
+      });
+    if (sourceText && Array.isArray(p.source_evidence) && evidence.length !== p.source_evidence.length) {
+      dropped.push(`${id}: 部分 source_evidence 无法在原文中匹配，已忽略`);
+    }
+    const anchors = (arr) => [...new Set((Array.isArray(arr) ? arr : []).map((x) => String(x || "").trim()).filter(Boolean))].slice(0, 12);
     seen.add(id);
     points.push({
       id,
@@ -101,6 +113,10 @@ function normalizeInventory(parsed, { log = () => {} } = {}) {
       generalizability: GENERALIZABILITY_VALUES.has(gen) ? gen : "typical_empirical",
       quantitativeStatus: QUANTITATIVE_STATUS_VALUES.has(qs) ? qs : "not_applicable",
       independentValue: p.independent_value !== false,
+      sourceEvidence: evidence,
+      keyEntities: anchors(p.key_entities),
+      keyVariables: anchors(p.key_variables),
+      keyProcesses: anchors(p.key_processes),
     });
   }
   if (!points.length) throw new Error("Stage 1 输出没有可用的知识条目");
@@ -119,7 +135,16 @@ function normalizeInventory(parsed, { log = () => {} } = {}) {
       dropped.push(`relation: 引用不存在的知识 ID（${source}→${target}）`);
       continue;
     }
-    relations.push({ source, target, relationship });
+    const relationType = String(r.relation_type || "other").trim().toLowerCase();
+    const direction = String(r.direction || "UNDIRECTED").trim().toUpperCase();
+    const relEvidence = (Array.isArray(r.evidence) ? r.evidence : r.evidence ? [r.evidence] : [])
+      .map((x) => String(x || "").trim()).filter(Boolean);
+    relations.push({
+      source, target, relationship,
+      relationType: ["causal","mechanistic","mathematical_transformation","quantitative","dependency","comparison","sequence","conditional","scale_transition","structural","explanatory","other"].includes(relationType) ? relationType : "other",
+      direction: ["A_TO_B","B_TO_A","BIDIRECTIONAL","UNDIRECTED"].includes(direction) ? direction : "UNDIRECTED",
+      evidence: relEvidence,
+    });
   }
 
   const ov = parsed.chunk_overview && typeof parsed.chunk_overview === "object" ? parsed.chunk_overview : {};

@@ -13,8 +13,12 @@
  */
 const {
   KNOWLEDGE_ANALYSIS_PROMPT_EN,
-  PERSPECTIVE_PLANNING_PROMPT_EN,
-  KNOWLEDGE_QUESTION_PROMPT_EN,
+  INDIVIDUAL_VALUE_ASSESSMENT_PROMPT_EN,
+  PAIRWISE_RELATION_VALIDATION_PROMPT_EN,
+  MULTI_KNOWLEDGE_GROUP_VALIDATION_PROMPT_EN,
+  INDIVIDUAL_QUESTION_GENERATION_PROMPT_EN,
+  PAIRWISE_QUESTION_GENERATION_PROMPT_EN,
+  MULTI_KNOWLEDGE_QUESTION_GENERATION_PROMPT_EN,
   FOLLOWUP_PROMPT,
   OVERLAP_PROMPT,
   OVERLAP_GLOBAL_PROMPT,
@@ -22,7 +26,7 @@ const {
   QCHECK_PROMPT,
   SAMPLE_COMPARE_PROMPT,
 } = require("./prompts");
-const { PERSPECTIVES, resolvePerspectiveDef, PERSPECTIVE_LABELS } = require("./ga");
+
 
 function placeholders(content) {
   const out = [];
@@ -46,37 +50,6 @@ function entry({ key, title, description, content, editable = false, stage = "",
   };
 }
 
-/** 当前启用视角的指令统一预览（覆盖层自定义文案生效，未覆盖回退内置定义） */
-function buildPerspectivesSummary(settings) {
-  const pairs = Array.isArray(settings?.perspectives) && settings.perspectives.length ? settings.perspectives : PERSPECTIVES.map((p) => ({ name: p.name, prompt: p.prompt, enabled: true }));
-  const lines = [];
-  const enabled = [];
-  const disabled = [];
-  for (const p of pairs) {
-    if (!p || !String(p.name || "").trim()) continue;
-    const def = resolvePerspectiveDef(p.name, settings);
-    if (!def) {
-      disabled.push(p.name);
-      continue;
-    }
-    enabled.push({ name: def.name, label: PERSPECTIVE_LABELS[def.name] || def.name, prompt: String(def.prompt || "").trim() });
-  }
-  lines.push(`当前启用的问题视角（GA）汇总：启用 ${enabled.length} 个 · 停用 ${disabled.length} 个`);
-  lines.push("");
-  lines.push("说明：GA 是问题视角，不是独立生成器。Stage 2 视角规划对每个知识目标动态选择适用视角（不逐块分配、不全部触发）；");
-  lines.push("视角指令同时注入 Stage 2 规划提示词与 Stage 3 生成提示词；每个问题保留一个主视角（gaPair/perspective 字段）。");
-  for (const p of enabled) {
-    lines.push("");
-    lines.push(`【${p.name}】${p.label}`);
-    lines.push(p.prompt || "（指令为空）");
-  }
-  if (disabled.length) {
-    lines.push("");
-    lines.push(`已停用（Stage 2 不得推荐）：${disabled.join("、")}`);
-  }
-  return { content: lines.join("\n"), enabledCount: enabled.length, totalCount: enabled.length + disabled.length };
-}
-
 /**
  * @param {Object} settings 当前服务器设置
  * @returns {{ok:true, language:string, prompts:Array}}
@@ -86,34 +59,64 @@ function listPromptLibrary(settings) {
   const lang = s.language === "zh-CN" ? "zh-CN" : "en";
   const pipeline = s.pipeline || {};
   const enabled = (k) => (pipeline[k] ? pipeline[k].enabled !== false : true);
+  const genOn = (k) => (pipeline.generation ? pipeline.generation[k] !== false : true);
 
   const prompts = [
     entry({
-      key: "knowledge-analysis",
-      title: "Stage 1：科学内容分析与知识提取",
-      description:
-        "每个 chunk 一次调用。{{text}} 注入块正文，{{number}} 注入知识点数量引导配额（每 N 字符约 1 个知识点，可少可多）。输出 chunk_overview + knowledge_inventory（id/proposition/knowledge_type/significance/generalizability/quantitative_status/independent_value）+ knowledge_relations。本阶段只提取知识，不生成问题、不打视角标签。",
+      key: "knowledge-extraction",
+      title: "Step 1：科学知识提取",
+      description: "每个 chunk 一次调用。{{text}} 注入正文，{{number}} 注入知识点引导配额。输出 chunk_overview、knowledge_inventory（含 source_evidence / key_entities / key_variables / key_processes）与 knowledge_relations（含 relation_type / direction / evidence）。",
       content: KNOWLEDGE_ANALYSIS_PROMPT_EN,
-      stage: "Stage 1 科学内容分析（每块）",
+      stage: "Step 1 知识提取",
       status: enabled("questionGen") ? "启用" : "已关闭",
     }),
     entry({
-      key: "perspective-planning",
-      title: "Stage 2：问题视角规划",
-      description:
-        "每个 chunk 一次调用。{{inventory}} 注入 Stage 1 知识清单 JSON，{{perspectivesBlock}} 注入三个视角定义，{{text}} 注入块正文。输出 perspective_plan（knowledge_targets + candidate/recommended_perspectives）与 excluded_knowledge_targets。本阶段只做规划，不生成问题；无效 ID / 无效视角 / 停用视角在代码侧剔除。",
-      content: PERSPECTIVE_PLANNING_PROMPT_EN,
-      stage: "Stage 2 视角规划（每块）",
-      status: enabled("questionGen") ? "启用" : "已关闭",
+      key: "individual-assessment",
+      title: "Step 2：个体问题价值评估",
+      description: "对每个知识点独立判断 individual_question_eligible / individual_question_value，以及 relationship_role（core / supporting_only / exclude）；不寻找关系，不生成问题。",
+      content: INDIVIDUAL_VALUE_ASSESSMENT_PROMPT_EN,
+      stage: "Step 2 个体评估",
+      status: enabled("relationshipAnalysis") ? "启用" : "已关闭",
     }),
     entry({
-      key: "knowledge-question-gen",
-      title: "Stage 3：知识驱动问题生成",
-      description:
-        "每个 chunk 一次调用，只执行 Stage 2 推荐的规划项。{{planBlock}} 注入视角规划 JSON，{{inventory}} 注入知识清单，{{text}} 注入块正文，{{contextPreamble}} 注入前提包。输出 [{perspective, knowledge_targets, question}]；代码侧校验视角必须被规划推荐、知识 ID 必须存在。",
-      content: KNOWLEDGE_QUESTION_PROMPT_EN,
-      stage: "Stage 3 问题生成（每块）",
-      status: enabled("questionGen") ? "启用" : "已关闭",
+      key: "pair-validation",
+      title: "Step 4：成对关系验证",
+      description: "批量验证 Step 3 生成的候选对：relation_exists、direction、关系描述、原文 evidence、graph_eligible、pairwise_question_worthy。",
+      content: PAIRWISE_RELATION_VALIDATION_PROMPT_EN,
+      stage: "Step 4 关系验证",
+      status: enabled("relationshipAnalysis") ? "启用" : "已关闭",
+    }),
+    entry({
+      key: "multi-validation",
+      title: "Step 6：多知识整合验证",
+      description: "批量验证 Step 5 从关系图发现的多知识组：整合必要性、目标必要性、结构、integrated_understanding、与低阶问题的区分。",
+      content: MULTI_KNOWLEDGE_GROUP_VALIDATION_PROMPT_EN,
+      stage: "Step 6 整合验证",
+      status: enabled("relationshipAnalysis") ? "启用" : "已关闭",
+    }),
+    entry({
+      key: "individual-generation",
+      title: "Step 7：个体问题生成",
+      description: "仅对 Step 2 批准的个体计划生成每计划一题；输出 plan_id + question。",
+      content: INDIVIDUAL_QUESTION_GENERATION_PROMPT_EN,
+      stage: "Step 7 个体生成",
+      status: genOn("individual") ? "启用" : "已关闭",
+    }),
+    entry({
+      key: "pairwise-generation",
+      title: "Step 8：成对关系问题生成",
+      description: "仅对 Step 4 批准的成对计划生成每计划一题；测试两个知识目标之间的已验证关系。",
+      content: PAIRWISE_QUESTION_GENERATION_PROMPT_EN,
+      stage: "Step 8 成对生成",
+      status: genOn("pairwise") ? "启用" : "已关闭",
+    }),
+    entry({
+      key: "multi-generation",
+      title: "Step 9：多知识整合问题生成",
+      description: "仅对 Step 6 批准的多知识计划生成每计划一题；测试至少三个知识目标的整合理解。",
+      content: MULTI_KNOWLEDGE_QUESTION_GENERATION_PROMPT_EN,
+      stage: "Step 9 多知识生成",
+      status: genOn("multiKnowledge") ? "启用" : "已关闭",
     }),
     entry({
       key: "followup",
@@ -170,20 +173,6 @@ function listPromptLibrary(settings) {
       status: enabled("sampleCheck") ? "启用" : "已关闭",
     }),
   ];
-
-  // 视角汇总预览：当前所有启用视角的定义统一展示（含覆盖层自定义文案）。
-  const gaSummary = buildPerspectivesSummary(s);
-  prompts.push(
-    entry({
-      key: "perspectives-summary",
-      title: "GA 视角库：当前启用视角定义统一预览",
-      description:
-        "汇总当前所有启用的 ga pair（问题视角）：逐条列出名称、标签与指令全文；指令为运行时实际生效版本（覆盖层自定义文案生效，未覆盖回退内置定义）。视角由 Stage 2 对每个知识目标动态选择，无逐块分配方式。",
-      content: gaSummary.content,
-      stage: "GA 视角库",
-      status: `启用 ${gaSummary.enabledCount} / 共 ${gaSummary.totalCount} 个`,
-    })
-  );
 
   return { ok: true, language: lang, prompts };
 }

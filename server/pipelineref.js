@@ -1,16 +1,19 @@
 "use strict";
 
 /**
- * 三阶段流程参考文件：只包含
- *   1. Stage 1/2/3 的流程介绍
- *   2. 每阶段当前实际使用的提示词
- *   3. 三个问题视角（descriptive / relational / integrative）的定义与启用状态
- *
- * 不包含知识清单、问题、检查结果或运行日志；供人工快速理解当前版本的生成机制。
+ * 十步复杂度架构参考文件：只包含流程、当前 LLM 提示词与复杂度定义；
+ * 不含知识清单、问题、检查结果或运行日志。
  */
 const fs = require("fs");
-const { KNOWLEDGE_ANALYSIS_PROMPT_EN, PERSPECTIVE_PLANNING_PROMPT_EN, KNOWLEDGE_QUESTION_PROMPT_EN } = require("./prompts");
-const { PERSPECTIVES, enabledPerspectives, perspectivesBlock } = require("./ga");
+const {
+  KNOWLEDGE_ANALYSIS_PROMPT_EN,
+  INDIVIDUAL_VALUE_ASSESSMENT_PROMPT_EN,
+  PAIRWISE_RELATION_VALIDATION_PROMPT_EN,
+  MULTI_KNOWLEDGE_GROUP_VALIDATION_PROMPT_EN,
+  INDIVIDUAL_QUESTION_GENERATION_PROMPT_EN,
+  PAIRWISE_QUESTION_GENERATION_PROMPT_EN,
+  MULTI_KNOWLEDGE_QUESTION_GENERATION_PROMPT_EN,
+} = require("./prompts");
 
 function fenceFor(text) {
   const s = String(text || "");
@@ -20,95 +23,75 @@ function fenceFor(text) {
 
 function promptSection(title, prompt, note = "") {
   const fence = fenceFor(prompt);
-  return [
-    `### ${title}`,
-    "",
-    note,
-    "",
-    fence + "text",
-    String(prompt || "").trim(),
-    fence,
-    "",
-  ].join("\n");
+  return [`### ${title}`, "", note, "", fence + "text", String(prompt || "").trim(), fence, ""].join("\n");
 }
 
-/**
- * @param {Object} p
- * @param {string} p.stem
- * @param {string} p.inputPath
- * @param {Object} p.settings
- * @param {string} [p.createdAt]
- * @returns {string} Markdown
- */
 function buildPipelineReference({ stem, inputPath, settings, createdAt = new Date().toISOString() }) {
-  const enabledNames = new Set(enabledPerspectives(settings).map((p) => p.name));
+  const rel = settings?.pipeline?.relationshipAnalysis || {};
+  const gen = settings?.pipeline?.generation || {};
   const quota = Math.max(200, Number(settings?.taskConfig?.knowledgePointLength) || 2000);
   const lines = [];
-  lines.push(`# chunks-q 三阶段流程与提示词 / Pipeline, Prompts and Perspectives: ${stem}`);
+  lines.push(`# chunks-q 十步复杂度问题生成流程 / Complexity-driven Pipeline: ${stem}`);
   lines.push("");
   lines.push(`- 生成时间 / created: ${createdAt}`);
   lines.push(`- 输入 / input: ${inputPath}`);
-  lines.push(`- 语言 / language: English prompts`);
-  lines.push(`- Stage 1 配额口径: 每 ${quota} 字符约 1 个知识点（引导值，不是硬性配额）`);
-  lines.push(`- 视角启用 / perspectives enabled: ${enabledNames.size}/${PERSPECTIVES.length}（${[...enabledNames].join(", ") || "none"}）`);
+  lines.push(`- Pipeline: complexity-driven · Step 1 配额: 每 ${quota} 字符约 1 个知识点（引导值）`);
+  lines.push(`- 关系分析: ${rel.enabled !== false ? "启用" : "停用"} · 候选上限 ${rel.maxPairCandidates ?? 100} · 每目标邻居 ${rel.maxNeighborsPerTarget ?? 6} · 多知识组上限 ${rel.maxMultiGroups ?? 20}`);
+  lines.push(`- 生成分支: individual=${gen.individual !== false ? "on" : "off"} · pairwise=${gen.pairwise !== false ? "on" : "off"} · multi=${gen.multiKnowledge !== false ? "on" : "off"} · concurrency=${gen.maxConcurrency ?? 1}`);
   lines.push("");
-  lines.push("> 本文件只包含三阶段流程、当前提示词与三视角定义；不含知识清单、问题、检查结果或运行日志。Stage 4 为人工审阅，没有 LLM 提示词，因此不展开。");
-  lines.push("");
-
-  lines.push("## 1. 三阶段流程");
-  lines.push("");
-  lines.push("### Stage 1 — 科学内容分析与知识提取");
-  lines.push("");
-  lines.push("输入：单个 chunk 正文。输出：结构化知识清单（`chunk_overview`、`knowledge_inventory`、`knowledge_relations`）。按字符数给出知识点提取的引导配额；只提取原文支持的科学知识，不做问题生成。");
-  lines.push("");
-  lines.push("### Stage 2 — 问题视角规划");
-  lines.push("");
-  lines.push("输入：chunk 正文 + Stage 1 知识清单 + 三个视角定义。输出：每个知识目标推荐哪些视角（可为 0 个、1 个或多个），以及被排除的低价值目标。本阶段不生成问题。");
-  lines.push("");
-  lines.push("### Stage 3 — 知识驱动问题生成");
-  lines.push("");
-  lines.push("输入：chunk 正文 + Stage 1 知识清单 + Stage 2 视角规划。只执行被推荐的规划项，输出 `{perspective, knowledge_targets, question}`；不执行未推荐的视角。");
-  lines.push("");
-  lines.push("### Stage 4 — 人工审阅（无提示词）");
-  lines.push("");
-  lines.push("生成完成后进入 `awaiting_manual_review`；人工接受/拒绝/编辑，之后可选手动重合度复核并完成审阅。本阶段不调用 LLM 提示词，因此不包含提示词正文。");
+  lines.push("> 本文件只包含流程、当前 LLM 提示词与复杂度定义；不含知识清单、问题、检查结果或运行日志。Step 3/5/10 为确定性代码，不对应 LLM 提示词。");
   lines.push("");
 
-  lines.push("## 2. 每阶段提示词（当前版本）");
+  lines.push("## 1. 十步流程与依赖");
   lines.push("");
-  lines.push(promptSection("Stage 1 prompt — Scientific Content Analysis and Knowledge Mapping", KNOWLEDGE_ANALYSIS_PROMPT_EN));
-  lines.push(promptSection("Stage 2 prompt — Scientific Question Perspective Planning", PERSPECTIVE_PLANNING_PROMPT_EN, "说明：运行时 `{{perspectivesBlock}}` 会注入下方第 3 节的三视角定义；`{{inventory}}` 注入 Stage 1 知识清单，`{{text}}` 注入 chunk 正文。"));
-  lines.push(promptSection("Stage 3 prompt — Knowledge-driven Question Generation", KNOWLEDGE_QUESTION_PROMPT_EN, "说明：运行时 `{{inventory}}`/`{{plan}}`/`{{text}}` 分别注入知识清单、视角规划与 chunk 正文。"));
-
-  lines.push("## 3. 三个问题视角");
+  lines.push("```text");
+  lines.push("Step 1 Knowledge Extraction");
+  lines.push("  → Step 2 Individual Value Assessment");
+  lines.push("      ├─→ Step 7 Individual Generation (starts immediately)");
+  lines.push("      └─→ Step 3 Pairwise Candidate Screening");
+  lines.push("             → Step 4 Pairwise Relationship Validation");
+  lines.push("                 ├─→ Step 8 Pairwise Generation");
+  lines.push("                 └─→ Step 5 Multi-knowledge Candidate Discovery");
+  lines.push("                        → Step 6 Multi-knowledge Integration Validation");
+  lines.push("                             → Step 9 Multi-knowledge Generation");
+  lines.push("Step 7 + 8 + 9 → Step 10 Question-only Format Check → Manual Review");
+  lines.push("```");
   lines.push("");
-  lines.push("| 视角 | 名称 | 当前状态 |");
+  lines.push("### LLM / deterministic steps");
+  lines.push("");
+  lines.push("| Step | Role | Execution |");
   lines.push("|---|---|---|");
-  for (const p of PERSPECTIVES) {
-    const custom = (settings?.perspectives || []).find((x) => x && x.name === p.name);
-    const enabled = enabledNames.has(p.name);
-    lines.push(`| ${p.name} | ${p.label} | ${enabled ? "启用" : "停用"} |`);
-  }
+  lines.push("| 1 | Scientific knowledge extraction | LLM |");
+  lines.push("| 2 | Individual question value assessment | LLM |");
+  lines.push("| 3 | Pairwise candidate screening | deterministic code |");
+  lines.push("| 4 | Pairwise relationship validation | LLM, batched |");
+  lines.push("| 5 | Multi-knowledge candidate discovery | deterministic graph code |");
+  lines.push("| 6 | Multi-knowledge integration validation | LLM, batched |");
+  lines.push("| 7 | Level 1 individual question generation | LLM branch |");
+  lines.push("| 8 | Level 2 pairwise question generation | LLM branch |");
+  lines.push("| 9 | Level 3 multi-knowledge question generation | LLM branch |");
+  lines.push("| 10 | Question-only format check | deterministic, optional LLM |");
   lines.push("");
-  for (const p of PERSPECTIVES) {
-    const custom = (settings?.perspectives || []).find((x) => x && x.name === p.name);
-    const prompt = (custom && custom.prompt) || p.prompt;
-    const enabled = enabledNames.has(p.name);
-    lines.push(`### ${p.name} — ${p.label}`);
-    lines.push("");
-    lines.push(`- 状态: ${enabled ? "启用" : "停用"}`);
-    lines.push(`- 定义: ${(p.prompt || "").split("\n")[0] || ""}`);
-    lines.push("");
-    lines.push(promptSection(`Perspective prompt: ${p.name}`, prompt));
-  }
 
-  lines.push("## 4. 三视角注入块（Stage 2 运行时实际内容）");
+  lines.push("## 2. 复杂度层级");
   lines.push("");
-  const block = perspectivesBlock(settings);
-  const fence = fenceFor(block);
-  lines.push(fence + "text");
-  lines.push(block || "(no enabled perspectives)");
-  lines.push(fence);
+  lines.push("- **Level 1 — Individual Knowledge**：exactly one knowledge target；测试单个科学命题是否可独立理解。");
+  lines.push("- **Level 2 — Pairwise Relationship**：exactly two validated knowledge targets；测试二者之间明确的科学关系。");
+  lines.push("- **Level 3 — Multi-knowledge Integration**：at least three connected targets；整合必须必要，不能只是罗列事实或拼接低阶问题。");
+  lines.push("");
+
+  lines.push("## 3. 当前 LLM 提示词");
+  lines.push("");
+  lines.push(promptSection("Step 1 — Scientific Knowledge Extraction", KNOWLEDGE_ANALYSIS_PROMPT_EN));
+  lines.push(promptSection("Step 2 — Individual Question Value Assessment", INDIVIDUAL_VALUE_ASSESSMENT_PROMPT_EN, "Step 3 由确定性代码生成候选对，不需要 LLM 提示词。"));
+  lines.push(promptSection("Step 4 — Pairwise Relationship Validation", PAIRWISE_RELATION_VALIDATION_PROMPT_EN, "候选对由 Step 3 批处理；每批约 15–25 对。"));
+  lines.push(promptSection("Step 6 — Multi-knowledge Integration Validation", MULTI_KNOWLEDGE_GROUP_VALIDATION_PROMPT_EN, "候选组由 Step 5 从验证关系图确定性发现；每批约 5–10 组。"));
+  lines.push(promptSection("Step 7 — Individual Question Generation", INDIVIDUAL_QUESTION_GENERATION_PROMPT_EN));
+  lines.push(promptSection("Step 8 — Pairwise Question Generation", PAIRWISE_QUESTION_GENERATION_PROMPT_EN));
+  lines.push(promptSection("Step 9 — Multi-knowledge Question Generation", MULTI_KNOWLEDGE_QUESTION_GENERATION_PROMPT_EN));
+  lines.push("## 4. Step 10 — Question-only Format Check");
+  lines.push("");
+  lines.push("默认使用确定性中文/英文来源指向与文档导航规则；可选 `FORMAT_CHECK_PROMPT` 作为第二层 LLM 检查。检查只接收问题文本，不接收 chunk、知识清单或关系图。");
   lines.push("");
   return lines.join("\n");
 }

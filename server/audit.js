@@ -289,18 +289,16 @@ function buildAuditData({ stem, inputPath, outDir, createdAt, durationSec, lang,
       generation: {
         // 知识驱动管线三阶段模板（单一事实源：prompts.js；与运行时执行一致）
         stages: {
-          knowledgeAnalysis: {
-            template: promptAudit?.stages?.knowledgeAnalysis || "",
-            md5: md5(promptAudit?.stages?.knowledgeAnalysis || ""),
-          },
-          perspectivePlanning: {
-            template: promptAudit?.stages?.perspectivePlanning || "",
-            md5: md5(promptAudit?.stages?.perspectivePlanning || ""),
-          },
-          knowledgeGeneration: {
-            template: promptAudit?.stages?.knowledgeGeneration || "",
-            md5: md5(promptAudit?.stages?.knowledgeGeneration || ""),
-          },
+          knowledgeAnalysis: { template: promptAudit?.stages?.knowledgeAnalysis || "", md5: md5(promptAudit?.stages?.knowledgeAnalysis || "") },
+          individualAssessment: { template: promptAudit?.stages?.individualAssessment || "", md5: md5(promptAudit?.stages?.individualAssessment || "") },
+          pairValidation: { template: promptAudit?.stages?.pairValidation || "", md5: md5(promptAudit?.stages?.pairValidation || "") },
+          multiValidation: { template: promptAudit?.stages?.multiValidation || "", md5: md5(promptAudit?.stages?.multiValidation || "") },
+          individualGeneration: { template: promptAudit?.stages?.individualGeneration || "", md5: md5(promptAudit?.stages?.individualGeneration || "") },
+          pairwiseGeneration: { template: promptAudit?.stages?.pairwiseGeneration || "", md5: md5(promptAudit?.stages?.pairwiseGeneration || "") },
+          multiGeneration: { template: promptAudit?.stages?.multiGeneration || "", md5: md5(promptAudit?.stages?.multiGeneration || "") },
+          // legacy compatibility
+          perspectivePlanning: { template: "", md5: md5("") },
+          knowledgeGeneration: { template: "", md5: md5("") },
         },
         perspectives: (settings.perspectives || []).map((g) => ({ name: g.name, enabled: g.enabled !== false, prompt: g.prompt || "" })),
         instances: promptAudit?.instances || [],
@@ -340,6 +338,13 @@ function buildAuditData({ stem, inputPath, outDir, createdAt, durationSec, lang,
         independentValue: p.independentValue,
       })),
       relations: k.relations || [],
+      plan: k.plan || null,
+      assessment: k.assessment || null,
+      pairCandidates: k.pairCandidates || [],
+      pairVerdicts: k.pairVerdicts || [],
+      graph: k.graph || null,
+      multiCandidates: k.multiCandidates || [],
+      integrationVerdicts: k.integrationVerdicts || [],
       planItems: k.planItems || [],
       excludedTargets: k.excludedTargets || [],
     })),
@@ -357,11 +362,14 @@ function buildAuditData({ stem, inputPath, outDir, createdAt, durationSec, lang,
       kept: questions.filter((q) => !q.excluded).length,
       excluded: questions.filter((q) => q.excluded).length,
       byGa: stats?.byGa || {},
+      byComplexity: stats?.byComplexity || {},
+      relationshipStatistics: stats?.relationshipStatistics || null,
       byExcludedBy,
       byChunk,
       manualReview: stats?.manualReview || { accepted: 0, rejected: 0, edited: 0, pending: questions.length },
       knowledgePoints: (knowledgeRows || []).reduce((n, k) => n + (k.points || []).length, 0),
       planItems: (knowledgeRows || []).reduce((n, k) => n + (k.planItems || []).length, 0),
+      complexityPlanItems: (knowledgeRows || []).length,
       overlap: {
         checked: questions.filter((q) => q.qOverlap).length,
         flagged: questions.filter((q) => q.qOverlap && q.qOverlap.keep === false).length,
@@ -425,7 +433,18 @@ function auditMarkdown(data) {
     lines.push("| (none) | 0 | 0 | 0 | 0 | — |");
   }
   lines.push("");
-  lines.push(`Knowledge points extracted: ${s.knowledgePoints ?? 0} · perspective plan items: ${s.planItems ?? 0}`);
+  lines.push("### 1.1b Counts by complexity");
+  lines.push("");
+  lines.push("| Complexity | Generated | Kept | Excluded |");
+  lines.push("|---|---|---|---|");
+  for (const [name, g] of Object.entries(s.byComplexity || {})) lines.push(`| ${name} | ${g.generated} | ${g.kept} | ${g.excluded} |`);
+  lines.push("");
+  if (s.relationshipStatistics) {
+    const r = s.relationshipStatistics;
+    lines.push(`Relationship graph: ${r.candidatePairs} candidate pairs · ${r.validatedPairs} validated · ${r.rejectedPairs} rejected · ${r.approvedPairQuestions} Level 2 plans · ${r.candidateIntegrationGroups} multi candidates · ${r.approvedIntegrationGroups} approved groups`);
+    lines.push("");
+  }
+  lines.push(`Knowledge points extracted: ${s.knowledgePoints ?? 0} · complexity plans: ${s.complexityPlanItems ?? 0}`);
   if (s.manualReview) {
     lines.push(`Manual review: ${s.manualReview.accepted || 0} accepted · ${s.manualReview.rejected || 0} rejected · ${s.manualReview.edited || 0} edited · ${s.manualReview.pending || 0} pending`);
   }
@@ -458,10 +477,14 @@ function auditMarkdown(data) {
   );
   lines.push("");
   const gen = data.prompts.generation;
-  lines.push(...promptSection("2.1 Stage 1 — Knowledge analysis template", gen.stages.knowledgeAnalysis.template, `- md5: ${gen.stages.knowledgeAnalysis.md5} · chars: ${gen.stages.knowledgeAnalysis.template.length}`));
-  lines.push(...promptSection("2.2 Stage 2 — Perspective planning template", gen.stages.perspectivePlanning.template, `- md5: ${gen.stages.perspectivePlanning.md5} · chars: ${gen.stages.perspectivePlanning.template.length}`));
-  lines.push(...promptSection("2.3 Stage 3 — Knowledge-driven question generation template", gen.stages.knowledgeGeneration.template, `- md5: ${gen.stages.knowledgeGeneration.md5} · chars: ${gen.stages.knowledgeGeneration.template.length}`));
-  lines.push("### 2.4 Perspective (GA) definitions used");
+  lines.push(...promptSection("2.1 Step 1 — Knowledge analysis template", gen.stages.knowledgeAnalysis.template, `- md5: ${gen.stages.knowledgeAnalysis.md5} · chars: ${gen.stages.knowledgeAnalysis.template.length}`));
+  lines.push(...promptSection("2.2 Step 2 — Individual value assessment template", gen.stages.individualAssessment.template, `- md5: ${gen.stages.individualAssessment.md5} · chars: ${gen.stages.individualAssessment.template.length}`));
+  lines.push(...promptSection("2.3 Step 4 — Pairwise relationship validation template", gen.stages.pairValidation.template, `- md5: ${gen.stages.pairValidation.md5} · chars: ${gen.stages.pairValidation.template.length}`));
+  lines.push(...promptSection("2.4 Step 6 — Multi-knowledge integration validation template", gen.stages.multiValidation.template, `- md5: ${gen.stages.multiValidation.md5} · chars: ${gen.stages.multiValidation.template.length}`));
+  lines.push(...promptSection("2.5 Step 7 — Individual question generation template", gen.stages.individualGeneration.template, `- md5: ${gen.stages.individualGeneration.md5} · chars: ${gen.stages.individualGeneration.template.length}`));
+  lines.push(...promptSection("2.5b Step 8 — Pairwise question generation template", gen.stages.pairwiseGeneration.template, `- md5: ${gen.stages.pairwiseGeneration.md5} · chars: ${gen.stages.pairwiseGeneration.template.length}`));
+  lines.push(...promptSection("2.5c Step 9 — Multi-knowledge question generation template", gen.stages.multiGeneration.template, `- md5: ${gen.stages.multiGeneration.md5} · chars: ${gen.stages.multiGeneration.template.length}`));
+  lines.push("### 2.4 Legacy perspective definitions (compatibility only)");
   lines.push("");
   lines.push("| Perspective | Enabled | Instruction |");
   lines.push("|---|---|---|");
@@ -537,6 +560,17 @@ function auditMarkdown(data) {
       for (const item of k.planItems || []) {
         lines.push(`| ${item.knowledgeTargets.join(", ")} | ${(item.candidatePerspectives || []).map((c) => `${c.perspective}(${c.value})`).join(", ") || "—"} | ${(item.recommendedPerspectives || []).join(", ") || "—"} |`);
       }
+      const cp = k.plan || {};
+      if (cp.individualAssessments) {
+        lines.push("");
+        lines.push("### Complexity Relationship Plan");
+        lines.push("");
+        lines.push("| Target | Individual eligible | Value | Relationship role |");
+        lines.push("|---|---|---|---|");
+        for (const a of cp.individualAssessments) lines.push(`| ${a.targetId} | ${a.individualQuestionEligible ? "yes" : "no"} | ${a.individualQuestionValue} | ${a.relationshipRole} |`);
+        const cs = cp.candidateStatistics || {};
+        lines.push(`- Complexity plan: ${cs.pairCandidates || 0} candidate pairs · ${cs.validatedEdges || 0} validated edges · ${cs.multiGroupCandidates || 0} multi candidates · ${cs.approvedGroups || 0} approved groups`);
+      }
       if ((k.excludedTargets || []).length) {
         lines.push("");
         lines.push(`Excluded targets: ${(k.excludedTargets || []).map((e) => `${e.knowledgeTarget}（${e.reason}）`).join("; ")}`);
@@ -563,7 +597,7 @@ function auditMarkdown(data) {
       continue;
     }
     for (const q of qs) {
-      lines.push(`#### ${q.id} [${q.perspective || q.gaPair} · ${q.track}${q.turn > 1 ? ` · turn ${q.turn}` : ""}${(q.knowledgeTargets || []).length ? ` · targets: ${q.knowledgeTargets.join(",")}` : ""}${q.manualReview ? ` · review: ${q.manualReview}` : ""}] — ${q.excluded ? "❌ EXCLUDED" : "✔ KEPT"}`);
+      lines.push(`#### ${q.id} [${q.complexityLevel ? `L${q.complexityLevel} ${q.complexityType || ""}` : q.perspective || q.gaPair} · ${q.track}${q.turn > 1 ? ` · turn ${q.turn}` : ""}${(q.knowledgeTargets || []).length ? ` · targets: ${q.knowledgeTargets.join(",")}` : ""}${q.manualReview ? ` · review: ${q.manualReview}` : ""}] — ${q.excluded ? "❌ EXCLUDED" : "✔ KEPT"}`);
       lines.push("");
       lines.push(`- **Question**: ${q.question}`);
       const ev = q.evidence || {};

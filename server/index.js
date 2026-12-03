@@ -652,6 +652,11 @@ async function handleApi(req, res, pathname, body) {
       question: r.question,
       gaPair: r.gaPair || "general",
       perspective: r.perspective || r.gaPair || "general",
+      complexityLevel: Number.isInteger(r.complexityLevel) ? r.complexityLevel : null,
+      complexityType: r.complexityType || null,
+      planId: r.planId || null,
+      relationIds: Array.isArray(r.relationIds) ? r.relationIds : [],
+      groupId: r.groupId || null,
       knowledgeTargets: Array.isArray(r.knowledgeTargets) ? r.knowledgeTargets : [],
       manualReview: r.manualReview || null,
       track: r.track === "math" ? "math" : "non-math",
@@ -710,6 +715,11 @@ async function handleApi(req, res, pathname, body) {
         kept: questions.filter((q) => !q.excluded).length,
         excluded: questions.filter((q) => !q.excluded).length,
         byGa,
+        byComplexity: {
+          level1_individual: { generated: questions.filter((q) => (q.complexityLevel || 1) === 1).length, kept: 0, excluded: 0 },
+          level2_pairwise: { generated: questions.filter((q) => q.complexityLevel === 2).length, kept: 0, excluded: 0 },
+          level3_multi_knowledge: { generated: questions.filter((q) => q.complexityLevel === 3).length, kept: 0, excluded: 0 },
+        },
         sampleCheck: null,
       };
       stats.excluded = questions.filter((q) => q.excluded).length;

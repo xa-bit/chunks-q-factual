@@ -26,6 +26,7 @@ const {
 const qutil = require("../server/qutil");
 const { PERSPECTIVES, PERSPECTIVE_NAMES, ROLE_LABELS, resolvePerspectiveDef, enabledPerspectives, perspectivesBlock, trackForKnowledgeTargets } = require("../server/ga");
 const knowledge = require("../server/knowledge");
+const complexity = require("../server/complexity");
 const { knowledgeQuotaFor, normalizeInventory, normalizePlan, normalizeGeneratedQuestions } = knowledge;
 const { toQuestionRow, buildStats, seededShuffle, chainEligible, loadChunksInput, parseGenItems, assignQuestionShares, runFormatCheck, formatCheckQuestion, partFileName, knowledgeCacheFileName, writePartRows, loadPartRows, writeKnowledgeCache, loadKnowledgeCache, buildQuestionPrompt, selectChunksByIndex } = require("../server/pipeline");
 const { sanitizeSettings, sanitizePerspectives, sanitizeGaPairs, DEFAULT_SETTINGS, DEFAULT_PERSPECTIVES, MODEL_PROVIDERS } = require("../server/state");
@@ -238,10 +239,63 @@ check("候选问题：非数组输出报错", (() => {
   try { normalizeGeneratedQuestions({ foo: 1 }, inv, plan, {}); return false; } catch { return true; }
 })());
 
-console.log("== 三阶段流程/提示词/视角参考 ==");
+console.log("== Step 1 扩展：evidence / anchors / relation metadata ==");
+const invLogs = [];
+const invExt = normalizeInventory({
+  chunk_overview: { main_purpose: "x", scope: "x", main_topics: [] },
+  knowledge_inventory: [{ id: "K1", proposition: "A proposition.", knowledge_type: "fact", scientific_significance: "high", generalizability: "general", quantitative_status: "qualitative", independent_value: true, source_evidence: ["A proposition.", "NOT IN SOURCE"], key_entities: ["ocean"], key_variables: ["rho"], key_processes: ["mixing"] }],
+  knowledge_relations: [{ source: "K1", target: "K1", relationship: "self", relation_type: "dependency", direction: "A_TO_B", evidence: ["A proposition."] }],
+}, { text: "A proposition.", log: (l) => invLogs.push(l) });
+check("Step 1：evidence 逐字校验、锚点保留、关系元数据规范化", invExt.points[0].sourceEvidence.length === 1 && invExt.points[0].sourceEvidence[0] === "A proposition." && invExt.points[0].keyEntities[0] === "ocean" && invExt.points[0].keyVariables[0] === "rho" && invExt.relations[0].relationType === "dependency" && invExt.relations[0].direction === "A_TO_B" && invLogs.some((l) => l.includes("source_evidence")));
+check("Step 1：不静默截断 proposition", (() => {
+  const long = "P".repeat(2000);
+  const r = normalizeInventory({ knowledge_inventory: [{ id: "K1", proposition: long, knowledge_type: "fact", scientific_significance: "high", generalizability: "general", quantitative_status: "qualitative", independent_value: true }], knowledge_relations: [] }, { text: long });
+  return r.points[0].proposition.length === 2000;
+})());
+
+console.log("== 复杂度架构（Step 2/3/4/5/6/7-9 校验） ==");
+const cxInventory = {
+  overview: {}, points: [
+    { id: "K1", proposition: "Rossby number measures inertial versus Coriolis forces.", knowledgeType: "definition", sourceEvidence: ["Rossby number measures inertial versus Coriolis forces."], keyEntities: ["ocean"], keyVariables: ["Rossby number"], keyProcesses: ["geostrophic balance"] },
+    { id: "K2", proposition: "Rossby number constrains geostrophic balance.", knowledgeType: "relationship", sourceEvidence: ["Rossby number constrains geostrophic balance."], keyEntities: ["ocean"], keyVariables: ["Rossby number"], keyProcesses: ["geostrophic balance"] },
+    { id: "K3", proposition: "Geostrophic balance relates pressure gradients and Coriolis acceleration.", knowledgeType: "principle", sourceEvidence: ["Geostrophic balance relates pressure gradients and Coriolis acceleration."], keyEntities: ["ocean"], keyVariables: ["pressure gradient"], keyProcesses: ["geostrophic balance"] },
+    { id: "K4", proposition: "The cruise measured 21.3 cm/h.", knowledgeType: "fact", sourceEvidence: ["The cruise measured 21.3 cm/h."], keyEntities: [], keyVariables: [], keyProcesses: [] },
+  ],
+  relations: [{ source: "K1", target: "K2", relationship: "Rossby number constrains balance", relationType: "dependency", direction: "A_TO_B", evidence: ["Rossby number constrains geostrophic balance."] }],
+};
+const cxText = "Rossby number measures inertial versus Coriolis forces. Rossby number constrains geostrophic balance. Geostrophic balance relates pressure gradients and Coriolis acceleration. The cruise measured 21.3 cm/h.";
+const cxAssessment = complexity.normalizeIndividualAssessment({ target_assessments: [
+  { target_id: "K1", individual_question_eligible: true, individual_question_value: "high", individual_reason: "x", relationship_role: "core", relationship_reason: "x" },
+  { target_id: "K2", individual_question_eligible: true, individual_question_value: "high", individual_reason: "x", relationship_role: "core", relationship_reason: "x" },
+  { target_id: "K3", individual_question_eligible: true, individual_question_value: "high", individual_reason: "x", relationship_role: "core", relationship_reason: "x" },
+  { target_id: "K4", individual_question_eligible: false, individual_question_value: "low", individual_reason: "incidental", relationship_role: "exclude", relationship_reason: "x" },
+] }, cxInventory);
+check("Step 2：每个目标恰好一个评估，个体资格与关系角色独立", cxAssessment.assessments.length === 4 && cxAssessment.individualTargets.length === 3 && cxAssessment.excludedTargets.join(",") === "K4" && cxAssessment.byId.get("K4").relationshipRole === "exclude");
+check("Step 2：缺评估/非法枚举拒绝（不静默默认纳入）", (() => {
+  try { complexity.normalizeIndividualAssessment({ target_assessments: [{ target_id: "K1", individual_question_eligible: true, individual_question_value: "high", relationship_role: "core" }] }, cxInventory); return false; } catch { return true; }
+})());
+const cxCandidates = complexity.generatePairwiseCandidates(cxInventory, cxAssessment, { pipeline: { relationshipAnalysis: { maxPairCandidates: 100, maxNeighborsPerTarget: 6 } } });
+check("Step 3：小库存穷举 + Stage1 显式关系保留、排除节点不进入", cxCandidates.some((c) => c.candidateId === "P-K1-K2" && c.candidateSources.includes("stage1_relation")) && !cxCandidates.some((c) => c.targets.includes("K4")) && cxCandidates.length === 3);
+const cxVerdicts = complexity.normalizePairwiseVerdicts({ pairwise_verdicts: cxCandidates.map((c) => ({ candidate_id: c.candidateId, relation_exists: true, relation_type: "dependency", direction: "A_TO_B", relationship: "x", evidence: ["Rossby number constrains geostrophic balance."], graph_eligible: true, pairwise_question_worthy: c.targets.every((t) => t !== "K4"), value: "high", reason: "x" })) }, cxCandidates, cxInventory, cxAssessment, { text: cxText });
+const cxGraph = complexity.buildRelationshipGraph(cxInventory, cxVerdicts, cxAssessment);
+check("Step 4：关系存在/图边/成对问题资格分离，evidence 保留", cxVerdicts.some((v) => v.graphEligible && v.pairwiseQuestionWorthy) && cxGraph.edges.length >= 2 && cxGraph.edges.every((e) => e.relationId.startsWith("R-")));
+const cxGroups = complexity.generateMultiGroupCandidates(cxGraph, { maxGroupSize: 5, maxMultiGroups: 20 });
+check("Step 5：从验证关系图发现 ≥3 节点连通组，不纳入孤立节点", cxGroups.length >= 1 && cxGroups.every((g) => g.knowledgeTargets.length >= 3 && !g.knowledgeTargets.includes("K4")));
+const cxApproved = complexity.normalizeIntegrationVerdicts({ integration_verdicts: cxGroups.map((g) => ({ group_id: g.groupId, approved: true, approved_targets: g.knowledgeTargets, approved_edges: g.knowledgeTargets.slice(1).map((t, i) => `R-${g.knowledgeTargets[i]}-${t}`), integration_structure: "mechanistic_chain", integrated_understanding: "x", all_targets_necessary: true, distinct_from_pairwise_questions: true, question_value: "high", evidence: ["Rossby number constrains geostrophic balance."], reason: "x" })) }, cxGroups, cxGraph, cxInventory, { text: cxText });
+check("Step 6：批准组至少 3 目标、边必须来自验证图", cxApproved.some((g) => g.approved) && cxApproved.every((g) => !g.approved || g.approvedTargets.length >= 3));
+const cxPlans = complexity.buildPlans(cxInventory, cxAssessment, cxVerdicts, cxApproved);
+check("Plan：L1/L2/L3 plan IDs 稳定且正确", cxPlans.individual.length === 3 && cxPlans.pairwise.length >= 1 && cxPlans.multi.length >= 1 && cxPlans.individual[0].planId === "I-K1");
+const cxGen = complexity.normalizeGenerated(cxPlans.individual.map((p) => ({ plan_id: p.planId, question: "What does " + p.targetId + " describe?" })), cxPlans.individual, 1, cxInventory, cxAssessment, cxGraph);
+check("Step 7：每 plan 一题、复杂度元数据与唯一目标", cxGen.items.length === 3 && cxGen.items.every((q) => q.complexityLevel === 1 && q.knowledgeTargets.length === 1 && q.planId.startsWith("I-")));
+const cxPairGen = complexity.normalizeGenerated(cxPlans.pairwise.map((p) => ({ plan_id: p.planId, question: "How do " + p.targets.join(" and ") + " relate?" })), cxPlans.pairwise, 2, cxInventory, cxAssessment, cxGraph);
+check("Step 8：成对题恰好两个目标并带 relationId", cxPairGen.items.length === cxPlans.pairwise.length && cxPairGen.items.every((q) => q.complexityLevel === 2 && q.knowledgeTargets.length === 2 && q.relationIds.length === 1));
+const cxMultiGen = complexity.normalizeGenerated(cxPlans.multi.map((p) => ({ plan_id: p.planId, question: "How do " + p.targets.join(", ") + " jointly determine the outcome?" })), cxPlans.multi, 3, cxInventory, cxAssessment, cxGraph);
+check("Step 9：多知识题至少三个目标并带 groupId", cxMultiGen.items.length === cxPlans.multi.length && cxMultiGen.items.every((q) => q.complexityLevel === 3 && q.knowledgeTargets.length >= 3 && q.groupId));
+
+console.log("== 十步流程/提示词/复杂度参考 ==");
 const refMd = buildPipelineReference({ stem: "doc", inputPath: "/tmp/doc-chunks.jsonl", settings: require("../server/state").loadState().settings });
-check("三阶段参考：流程/Stage1-3提示词/三视角齐全", refMd.includes("## 1. 三阶段流程") && refMd.includes("Stage 1 prompt") && refMd.includes("Stage 2 prompt") && refMd.includes("Stage 3 prompt") && refMd.includes("descriptive") && refMd.includes("relational") && refMd.includes("integrative") && refMd.includes("## 3. 三个问题视角"));
-check("三阶段参考：不写问题/知识清单结果，只写流程与提示词", !refMd.includes("answer_pipeline") && !refMd.includes("## 4. 全部问题") && !refMd.includes("-q.jsonl"));
+check("十步参考：流程/LLM 步骤/三复杂度层级齐全", refMd.includes("## 1. 十步流程与依赖") && refMd.includes("Step 1") && refMd.includes("Step 9") && refMd.includes("Level 1") && refMd.includes("Level 2") && refMd.includes("Level 3") && refMd.includes("## 3. 当前 LLM 提示词"));
+check("十步参考：不写问题/知识清单结果，只写流程与提示词", !refMd.includes("answer_pipeline") && !refMd.includes("## 4. 全部问题") && !refMd.includes("-q.jsonl"));
 
 console.log("== Chunk 选择（默认全部，勾选才限定） ==");
 const allChunksForSelect = [{ index: 1 }, { index: 2 }, { index: 3 }];
@@ -253,26 +307,27 @@ check("chunk 选择：null/空数组默认全部", selAll.chunks.length === 3 &&
 check("chunk 选择：去重并按输入选择过滤", selSub.chunks.map((c) => c.index).join(",") === "1,3" && selSub.requested.join(",") === "1,3" && selSub.total === 3);
 check("chunk 选择：不存在的 index 不匹配任何 chunk", selMissing.chunks.length === 0 && selMissing.requested.length === 1);
 
-console.log("== 提示词库（三阶段 + 可选重合度，统一下拉预览） ==");
+console.log("== 提示词库（十步架构 + 可选检查） ==");
 const pvSettings = sanitizeSettings({});
 const lib = listPromptLibrary(pvSettings);
 const libKeys = lib.prompts.map((p) => p.key);
-check("提示词库覆盖全部运行时提示词（三阶段 + 检查 + 视角汇总）", ["knowledge-analysis", "perspective-planning", "knowledge-question-gen", "followup", "overlap", "overlap-global", "format", "qcheck", "sample", "perspectives-summary"].every((k) => libKeys.includes(k)) && lib.prompts.length === 10);
-check("提示词库：旧 GA pair 生成条目已退场（不再作为活动提示词列出）", !libKeys.includes("question-base") && !libKeys.includes("question-merged") && !libKeys.includes("ga-enabled-summary"));
+check("提示词库覆盖活动提示词（Step1/2/4/6/7/8/9 + 检查）", ["knowledge-extraction","individual-assessment","pair-validation","multi-validation","individual-generation","pairwise-generation","multi-generation","followup","overlap","overlap-global","format","qcheck","sample"].every((k) => libKeys.includes(k)) && lib.prompts.length === 13);
+check("提示词库：旧视角/旧三阶段条目已退场", !libKeys.includes("knowledge-analysis") && !libKeys.includes("perspective-planning") && !libKeys.includes("knowledge-question-gen") && !libKeys.includes("perspectives-summary"));
 check("提示词库每项都有标题/说明/内容/占位符信息", lib.prompts.every((p) => p.title && p.description && typeof p.content === "string" && p.content.length > 100 && Array.isArray(p.placeholders)));
-check("提示词库：三阶段条目与运行时模板同源（Single Source of Truth）", (() => {
+check("提示词库：新提示词与运行时模板同源（Single Source of Truth）", (() => {
   const get = (k) => lib.prompts.find((x) => x.key === k);
-  return get("knowledge-analysis").content === KNOWLEDGE_ANALYSIS_PROMPT_EN && get("perspective-planning").content === PERSPECTIVE_PLANNING_PROMPT_EN && get("knowledge-question-gen").content === KNOWLEDGE_QUESTION_PROMPT_EN;
+  const prompts = require("../server/prompts");
+  return get("knowledge-extraction").content === prompts.KNOWLEDGE_ANALYSIS_PROMPT_EN &&
+    get("individual-assessment").content === prompts.INDIVIDUAL_VALUE_ASSESSMENT_PROMPT_EN &&
+    get("pair-validation").content === prompts.PAIRWISE_RELATION_VALIDATION_PROMPT_EN &&
+    get("multi-validation").content === prompts.MULTI_KNOWLEDGE_GROUP_VALIDATION_PROMPT_EN &&
+    get("individual-generation").content === prompts.INDIVIDUAL_QUESTION_GENERATION_PROMPT_EN &&
+    get("pairwise-generation").content === prompts.PAIRWISE_QUESTION_GENERATION_PROMPT_EN &&
+    get("multi-generation").content === prompts.MULTI_KNOWLEDGE_QUESTION_GENERATION_PROMPT_EN;
 })());
 check("提示词库：重合度条目标记为可选/默认关闭", (() => {
   const ov = lib.prompts.find((x) => x.key === "overlap");
   return ov.status.includes("已关闭") && ov.description.includes("默认关闭") && ov.description.includes("手动");
-})());
-check("提示词库：视角汇总项列出三视角且随停用联动", (() => {
-  const p = lib.prompts.find((x) => x.key === "perspectives-summary");
-  const custom = listPromptLibrary({ ...pvSettings, perspectives: [{ name: "descriptive", prompt: "CUSTOM DESC INSTRUCTION", enabled: true }, { name: "relational", enabled: false }] }).prompts.find((x) => x.key === "perspectives-summary");
-  return p && p.content.includes("【descriptive】") && p.content.includes("【relational】") && p.content.includes("【integrative】") && p.status.includes("启用 3 / 共 3 个") &&
-    custom.content.includes("CUSTOM DESC INSTRUCTION") && custom.content.includes("已停用") && custom.content.includes("relational") && !custom.content.includes("【relational】");
 })());
 
 console.log("== 重合度预览（可选阶段；不再依赖 GA 分配） ==");
@@ -284,7 +339,7 @@ const pvChunks = [
 const pv = buildPromptPreview({ stem: "doc", chunks: pvChunks, settings: pvSettings, profile: { flow: "research" } });
 check("文献预览只保留重合度自查提示词（手动/可选口径）", pv.markdown.includes("Overlap Self-Check Prompt Preview") && pv.markdown.includes("within chunk") && pv.markdown.includes("cross-chunk") && pv.markdown.includes("提示词库") && pv.markdown.includes("默认") && !pv.markdown.includes("Per-GA prompts"));
 check("文献预览返回两份重合度提示词（块内 + 跨块）", pv.sections.length === 2 && pv.sections.every((s) => s.kind === "overlap" && s.prompt.includes("overlap") && s.prompt.includes("keep=false") && s.prompt.includes("70")));
-check("文献预览 info：知识驱动流程 + 三视角", pv.info.flow === "knowledge-driven" && pv.info.perspectives.join("+") === "descriptive+relational+integrative" && pv.info.overlap.enabled === false);
+check("文献预览 info：流程/重合度信息", pv.info.flow === "knowledge-driven" && pv.info.overlap.enabled === false);
 
 console.log("== 分块缓存（断点续跑，-q-parts：问题 + 知识/规划） ==");
 const partsTmp = fs.mkdtempSync(path.join(os.tmpdir(), "cq-parts-"));
@@ -387,6 +442,15 @@ check("JSON 提取（截断修复）", Array.isArray(extractJson('["q1","q2')));
 check("Q 检查/重合度/抽样提示词占位符", QCHECK_PROMPT.includes("{{questions}}") && OVERLAP_PROMPT.includes("{{threshold}}") && SAMPLE_COMPARE_PROMPT.includes("{{local}}") && SAMPLE_COMPARE_PROMPT.includes("{{reference}}"));
 check("重合度提示词：角色/知识目标/代表选择规则保留", OVERLAP_PROMPT.includes("Within-Chunk Question Overlap Auditor") && OVERLAP_PROMPT.includes("Compare the Information Required to Answer") && OVERLAP_GLOBAL_PROMPT.includes("Cross-Chunk Question Overlap Auditor") && OVERLAP_GLOBAL_PROMPT.includes("Compare Knowledge Targets"));
 check("QCHECK 轮次感知（turn=2 相对上下文评判）", QCHECK_PROMPT.includes("Turn awareness") && QCHECK_PROMPT.includes("follow-ups"));
+const cp = require("../server/prompts");
+check("复杂度提示词：Step 2/4/6/7/8/9 占位符与角色齐全", [
+  [cp.INDIVIDUAL_VALUE_ASSESSMENT_PROMPT_EN, ["{{text}}","{{inventory}}","relationship_role"]],
+  [cp.PAIRWISE_RELATION_VALIDATION_PROMPT_EN, ["{{candidate_pairs}}","{{assessments}}","pairwise_question_worthy"]],
+  [cp.MULTI_KNOWLEDGE_GROUP_VALIDATION_PROMPT_EN, ["{{candidate_groups}}","{{validated_edges}}","approved_targets"]],
+  [cp.INDIVIDUAL_QUESTION_GENERATION_PROMPT_EN, ["{{individual_plans}}","{{question_language}}","plan_id"]],
+  [cp.PAIRWISE_QUESTION_GENERATION_PROMPT_EN, ["{{pairwise_plans}}","{{validated_relations}}","plan_id"]],
+  [cp.MULTI_KNOWLEDGE_QUESTION_GENERATION_PROMPT_EN, ["{{integration_plans}}","{{validated_relations}}","plan_id"]],
+].every(([t, marks]) => marks.every((m) => t.includes(m))));
 check("FOLLOWUP 提示词：四类角度定义", FOLLOWUP_PROMPT.includes("- premise:") && FOLLOWUP_PROMPT.includes("- whatif:") && FOLLOWUP_PROMPT.includes("- deepen:") && FOLLOWUP_PROMPT.includes("- transfer:"));
 check("遗留模板：视角块注入（selfcorrect/sampleCheck 参考问题用）", (() => {
   const p = buildQuestionPrompt({ tpl: QUESTION_PROMPT_EN, lang: "en", pair: { name: "relational", prompt: "only relations" }, content: "TEXT", want: 1 });
@@ -454,7 +518,7 @@ const tQuestions = [
 const grouped = review.groupQuestionsByChunk(tChunks, tQuestions);
 check("问题按块归组（index + content 兜底）", grouped.byChunk.get(1).length === 1 && grouped.byChunk.get(2).length === 1 && grouped.orphans.length === 0);
 const rv = review.reviewMarkdown({ stem: "doc", inputPath: "/x-chunks.jsonl", chunks: tChunks, questions: tQuestions, gaPairs: ["relational", "general"] });
-check("审阅文件含视角标注、知识目标与人工审阅标记", rv.includes("[GA: relational]") && rv.includes("targets: K1") && rv.includes("✅ accepted"));
+check("审阅文件含复杂度/视角标注、知识目标与人工审阅标记", rv.includes("[relational]") && rv.includes("targets: K1") && rv.includes("✅ accepted"));
 check("审阅文件含块内容与 Q 检查", rv.includes("AAA content") && rv.includes("score 5") && rv.includes("Chunk 2"));
 const rvEx = review.reviewMarkdown({
   stem: "doc",
@@ -635,7 +699,7 @@ const auditData = audit.buildAuditData({
   knowledgeRows: auditKnowledgeRows,
 });
 const auditMd = audit.auditMarkdown(auditData);
-check("审计报告：三阶段提示词快照 + 重合度模板/实例", auditMd.includes("Stage 1 — Knowledge analysis template") && auditMd.includes("Stage 2 — Perspective planning template") && auditMd.includes("Stage 3 — Knowledge-driven question generation template") && auditMd.includes("Within-chunk template") && auditMd.includes("FULL INSTANTIATED PROMPT"));
+check("审计报告：十步提示词快照 + 重合度模板/实例", auditMd.includes("Step 1 — Knowledge analysis template") && auditMd.includes("Step 2 — Individual value assessment template") && auditMd.includes("Step 4 — Pairwise relationship validation template") && auditMd.includes("Step 7 — Individual question generation template") && auditMd.includes("Within-chunk template") && auditMd.includes("FULL INSTANTIATED PROMPT"));
 check("审计报告：知识清单与视角规划（逐块表 + 推荐视角）", auditMd.includes("Knowledge inventory & perspective plan") && auditMd.includes("K1") && auditMd.includes("wind speed controls the flux magnitude") && auditMd.includes("descriptive(high)") && auditMd.includes("Knowledge points extracted: 2"));
 check("审计报告：全部问题、证据、判定链与人工审阅闸门", auditMd.includes("What is the stated carbon flux?") && auditMd.includes("Verbatim evidence one.") && auditMd.includes("Decision chain") && auditMd.includes("人工审阅（Stage 4）") && auditMd.includes("targets: K2") && auditMd.includes("review: accepted"));
 check("审计报告：重合度/最终结果可追溯", /overlap 85%/.test(auditMd) && auditMd.includes("剔除（块内重合度）") && auditMd.includes("✔ KEPT") && auditMd.includes("❌ EXCLUDED"));

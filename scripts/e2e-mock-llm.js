@@ -55,6 +55,21 @@ const PLAN_A = {
   ],
   excluded_knowledge_targets: [{ knowledge_target: "K4", reason: "study-specific incidental measurement" }],
 };
+const ASSESS_A = {
+  target_assessments: [
+    { target_id: "K1", individual_question_eligible: true, individual_question_value: "high", individual_reason: "core flux relationship", relationship_role: "core", relationship_reason: "central node" },
+    { target_id: "K2", individual_question_eligible: true, individual_question_value: "high", individual_reason: "wind dependence", relationship_role: "core", relationship_reason: "controls transfer velocity" },
+    { target_id: "K3", individual_question_eligible: true, individual_question_value: "high", individual_reason: "solubility mechanism", relationship_role: "core", relationship_reason: "controls partial pressure" },
+    { target_id: "K4", individual_question_eligible: false, individual_question_value: "low", individual_reason: "incidental measurement", relationship_role: "exclude", relationship_reason: "no broader role" },
+  ],
+};
+const ASSESS_B = {
+  target_assessments: [
+    { target_id: "K1", individual_question_eligible: true, individual_question_value: "high", individual_reason: "definition", relationship_role: "core", relationship_reason: "definition" },
+  ],
+};
+const PAIR_EVIDENCE_A = "The air-sea CO2 flux is governed by the gas transfer velocity and the CO2 partial pressure difference across the interface.";
+const GROUP_EVIDENCE_A = "The transfer velocity depends on wind speed through a quadratic parameterization.";
 const QUESTIONS_A = [
   { perspective: "relational", knowledge_targets: ["K1"], question: "How do the gas transfer velocity and the CO2 partial pressure difference jointly determine the air-sea CO2 flux?" },
   { perspective: "relational", knowledge_targets: ["K2"], question: "Why does the gas transfer velocity increase steeply at high wind speeds under the quadratic parameterization?" },
@@ -80,6 +95,47 @@ const PLAN_B = {
 function stageReply(prompt) {
   const p = String(prompt || "");
   if (/reply with exactly/i.test(p)) return "OK"; // preflightModel 降级探测
+  const parseBlock = (marker) => {
+    const i = p.indexOf(marker);
+    if (i < 0) return null;
+    const start = p.indexOf("[", i);
+    if (start < 0) return null;
+    let depth = 0;
+    for (let j = start; j < p.length; j++) {
+      if (p[j] === "[") depth++;
+      else if (p[j] === "]") { depth--; if (!depth) { try { return JSON.parse(p.slice(start, j + 1)); } catch { return null; } } }
+    }
+    return null;
+  };
+  if (p.includes("Scientific Knowledge Value Assessment Expert")) {
+    return JSON.stringify(p.includes("wind speed") ? ASSESS_A : ASSESS_B);
+  }
+  if (p.includes("Scientific Pairwise Relationship Validation Expert")) {
+    const ids = [...new Set((p.match(/P-K\d+-K\d+/g) || []))];
+    return JSON.stringify({ pairwise_verdicts: ids.map((id) => ({ candidate_id: id, relation_exists: true, relation_type: "dependency", direction: "A_TO_B", relationship: "source-supported relation", evidence: [PAIR_EVIDENCE_A], graph_eligible: true, pairwise_question_worthy: true, value: "high", reason: "mock validated relation" })) });
+  }
+  if (p.includes("Scientific Multi-knowledge Integration Validation Expert")) {
+    const groups = parseBlock("Candidate Integration Groups") || [];
+    return JSON.stringify({ integration_verdicts: groups.map((g) => {
+      const targets = g.knowledgeTargets || [];
+      return { group_id: g.groupId, approved: true, approved_targets: targets, approved_edges: (g.knowledgeTargets || []).slice(1).map((t, i) => `R-${targets[i]}-${t}`), integration_structure: "mechanistic_chain", integrated_understanding: "The targets form a connected scientific mechanism.", all_targets_necessary: true, distinct_from_pairwise_questions: true, question_value: "high", evidence: [GROUP_EVIDENCE_A], reason: "mock approved group" };
+    }) });
+  }
+  if (p.includes("Scientific Individual Question Generation Expert")) {
+    const plans = parseBlock("Approved Individual Question Plans") || [];
+    const list = Array.isArray(plans) ? plans : (plans.individual_plans || []);
+    return JSON.stringify(list.map((x) => ({ plan_id: x.planId || x.plan_id, question: `What does the scientific proposition ${x.targetId || x.target_id} establish?` })));
+  }
+  if (p.includes("Scientific Pairwise Relationship Question Generation Expert")) {
+    const plans = parseBlock("Approved Pairwise Question Plans") || [];
+    const list = Array.isArray(plans) ? plans : (plans.pairwise_plans || []);
+    return JSON.stringify(list.map((x) => ({ plan_id: x.planId || x.plan_id, question: "How are the two validated scientific propositions related?" })));
+  }
+  if (p.includes("Scientific Multi-knowledge Integration Question Generation Expert")) {
+    const plans = parseBlock("Approved Multi-knowledge Integration Plans") || [];
+    const list = Array.isArray(plans) ? plans : (plans.integration_plans || []);
+    return JSON.stringify(list.map((x) => ({ plan_id: x.planId || x.plan_id, question: "How do the connected scientific processes jointly determine the outcome?" })));
+  }
   if (p.includes("Scientific Content Analysis and Knowledge Mapping Expert")) {
     return JSON.stringify(p.includes("wind speed") ? INV_A : INV_B);
   }
@@ -223,29 +279,32 @@ async function main() {
   });
   const paths = outputPaths(outDir, "doc");
   const { questions } = loadQuestionRows(paths);
-
   console.log("== 管线执行与产物 ==");
   check("processDocument 成功完成（无生成失败块）", result.ok === true && result.workflow !== undefined);
   check("Stage 1 知识清单落盘（-q-knowledge.jsonl，2 个生成块）", fs.existsSync(paths.knowledge) && fs.readFileSync(paths.knowledge, "utf8").split("\n").filter(Boolean).length === 2);
-  check("Stage 2 视角规划落盘（-q-plan.jsonl，含 excluded_targets）", fs.existsSync(paths.plan) && fs.readFileSync(paths.plan, "utf8").includes("excludedTargets") && fs.readFileSync(paths.plan, "utf8").includes("K4"));
+  check("Step 2-6 复杂度计划落盘（-q-plan.jsonl，含 assessments/pairs/groups）", fs.existsSync(paths.plan) && (() => {
+    const plan = JSON.parse(fs.readFileSync(paths.plan, "utf8").split("\n").filter(Boolean)[0]);
+    return Array.isArray(plan.individualAssessments) && Array.isArray(plan.pairwiseCandidates) && Array.isArray(plan.pairwiseRelations) && Array.isArray(plan.multiGroupCandidates) && Array.isArray(plan.integratedGroups) && plan.individualAssessments.some((a) => a.targetId === "K4" && a.relationshipRole === "exclude");
+  })());
   const knowledgeRows = fs.readFileSync(paths.knowledge, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
   check("知识点按配额提取（块1 内容约 500 字符 / 300 每点 → 2 个知识点以上）", knowledgeRows.length === 2 && knowledgeRows[0].points.length >= 2 && knowledgeRows[0].quota === Math.max(1, Math.round(chunks[0].content.length / 300)));
   check("无效视角 / 悬空知识目标的问题被校验剔除（不进入产物）", questions.every((q) => ["descriptive", "relational", "integrative"].includes(q.perspective)) && questions.every((q) => (q.knowledgeTargets || []).every((t) => ["K1", "K2", "K3", "K4"].includes(t) || /^K\d+$/.test(t))));
-  check("问题行携带 perspective/knowledgeTargets/manualReview，gaPair 镜像主视角", questions.length > 0 && questions.every((q) => q.perspective && q.gaPair === q.perspective && Array.isArray(q.knowledgeTargets) && q.manualReview === null));
+  check("问题行携带 complexity/planId/perspective 兼容别名/knowledgeTargets", questions.length > 0 && questions.every((q) => [1, 2, 3].includes(q.complexityLevel) && q.complexityType && q.planId && q.perspective && q.gaPair === q.perspective && Array.isArray(q.knowledgeTargets) && q.manualReview === null));
+  check("Level 1/2/3 三个分支均有问题", [1, 2, 3].every((level) => questions.some((q) => q.complexityLevel === level)));
   check("低价值目标 K4 未被推荐视角（配额是引导而非硬性要求）", !questions.some((q) => q.knowledgeTargets.includes("K4")));
   check("重合度自查未自动运行（qOverlap 默认关闭，无 qOverlap 标记）", questions.every((q) => q.qOverlap === null));
   check("Q 检查运行（judge 全部保留）", questions.every((q) => q.qCheck && q.qCheck.keep === true));
   check("多轮追问运行（math 轨问题成链）", questions.some((q) => q.turn > 1 || q.series));
-  check("统计文件存在且 byGa 按视角计数", fs.existsSync(paths.stats) && (() => {
+  check("统计文件存在且 byComplexity / byGa 同时记录", fs.existsSync(paths.stats) && (() => {
     const st = JSON.parse(fs.readFileSync(paths.stats, "utf8")).stats;
-    return st.manualReview && Object.keys(st.byGa).every((k) => ["descriptive", "relational", "integrative"].includes(k));
+    return st.manualReview && st.byComplexity && st.byComplexity.level1_individual.generated >= 1 && st.byComplexity.level2_pairwise.generated >= 1 && st.byComplexity.level3_multi_knowledge.generated >= 1 && Object.keys(st.byGa).every((k) => ["descriptive", "relational", "integrative"].includes(k));
   })());
   check("审阅文件/审计文件/精简状态/参考文献转发齐全", fs.existsSync(paths.review) && fs.existsSync(paths.audit) && fs.existsSync(paths.auditJson) && fs.existsSync(paths.status) && fs.existsSync(paths.refs) && fs.existsSync(paths.correction) === false);
   const auditMd = fs.readFileSync(paths.audit, "utf8");
-  check("审计报告含三阶段提示词与知识清单", auditMd.includes("Stage 1 — Knowledge analysis template") && auditMd.includes("Knowledge inventory & perspective plan") && auditMd.includes("K4"));
+  check("审计报告含十步提示词/复杂度计划/知识清单", auditMd.includes("Step 1 — Knowledge analysis template") && auditMd.includes("Step 2 — Individual value assessment template") && auditMd.includes("Complexity Relationship Plan") && auditMd.includes("K4"));
   const meta = JSON.parse(fs.readFileSync(paths.meta, "utf8"));
-  check("meta：工作流状态=awaiting_manual_review + 配额口径=character-to-knowledge-point", meta.workflow && meta.workflow.status === "awaiting_manual_review" && meta.quota && meta.quota.mode === "character-to-knowledge-point" && meta.pipeline === "knowledge-driven");
-  check("meta：三阶段提示词 md5 记录", meta.promptMd5 && meta.promptMd5.knowledgeAnalysis && meta.promptMd5.perspectivePlanning && meta.promptMd5.knowledgeGeneration);
+  check("meta：工作流状态=awaiting_manual_review + 复杂度管线", meta.workflow && meta.workflow.status === "awaiting_manual_review" && meta.quota && meta.quota.mode === "character-to-knowledge-point" && meta.pipeline === "complexity-driven" && meta.version === 3);
+  check("meta：十步提示词 md5 + 分支状态记录", meta.promptMd5 && meta.promptMd5.knowledgeExtraction && meta.promptMd5.individualAssessment && meta.promptMd5.pairValidation && meta.promptMd5.multiValidation && meta.promptMd5.individualGeneration && meta.promptMd5.pairwiseGeneration && meta.promptMd5.multiGeneration && meta.workflow.stages.individual_generation);
   check("分块缓存已清理（全部块合并成功）", !fs.existsSync(path.join(outDir, "doc-q-parts")));
   check("分块缓存目录清理后，运行日志含工作流提示", logs.some((l) => l.includes("awaiting_manual_review")));
 

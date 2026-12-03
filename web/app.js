@@ -399,7 +399,24 @@ function currentSettings() {
     },
     models: collectModels(),
     pipeline: {
+      architecture: "complexity",
       questionGen: { enabled: $("st-qgen").checked, modelKey: "primary" },
+      relationshipAnalysis: {
+        enabled: $("st-relanalysis").checked,
+        modelKey: "primary",
+        pairBatchSize: 20,
+        maxPairCandidates: 100,
+        maxNeighborsPerTarget: 6,
+        multiBatchSize: 8,
+        maxGroupSize: 5,
+        maxMultiGroups: 20,
+      },
+      generation: {
+        individual: $("st-gen-individual").checked,
+        pairwise: $("st-gen-pairwise").checked,
+        multiKnowledge: $("st-gen-multi").checked,
+        maxConcurrency: 1,
+      },
       questionCheck: {
         enabled: $("st-qcheck").checked,
         modelKey: "judge",
@@ -443,6 +460,10 @@ function applySettings(s) {
   $("st-mt-series").checked = s.pipeline?.multiTurn?.series !== false;
   $("st-mt-rounds").value = s.pipeline?.multiTurn?.maxRounds ?? 1;
   $("st-qgen").checked = s.pipeline?.questionGen?.enabled !== false;
+  $("st-relanalysis").checked = s.pipeline?.relationshipAnalysis?.enabled !== false;
+  $("st-gen-individual").checked = s.pipeline?.generation?.individual !== false;
+  $("st-gen-pairwise").checked = s.pipeline?.generation?.pairwise !== false;
+  $("st-gen-multi").checked = s.pipeline?.generation?.multiKnowledge !== false;
   $("st-qcheck").checked = s.pipeline?.questionCheck?.enabled !== false;
   $("st-qcheck-th").value = s.pipeline?.questionCheck?.threshold ?? 4;
   $("st-qcheck-bs").value = s.pipeline?.questionCheck?.batchSize ?? 8;
@@ -456,7 +477,7 @@ function applySettings(s) {
   $("st-samplecheck").checked = s.pipeline?.sampleCheck?.enabled !== false;
   $("st-samplecheck-n").value = s.pipeline?.sampleCheck?.sampleChunks ?? 5;
   renderModels(s.models || {});
-  renderPerspectives(s.perspectives || defaults.perspectives || []);
+
 }
 
 let saveTimer = null;
@@ -785,7 +806,7 @@ async function openBrowse({ inputPath, outDir, strictOutDir }) {
       ? ` · 结果位置 ${resultCount} 个（当前：${data.outDir}）`
       : "";
   $("browse-summary").textContent = `${data.stem}：共 ${data.chunks.length} 块 · 保留 ${kept}/${data.totalQuestions} 问${tokNote}${
-    data.gaPairs.length ? " · 视角: " + data.gaPairs.join(", ") : ""
+    data.stats && data.stats.byComplexity ? ` · L1/L2/L3: ${data.stats.byComplexity.level1_individual?.generated || 0}/${data.stats.byComplexity.level2_pairwise?.generated || 0}/${data.stats.byComplexity.level3_multi_knowledge?.generated || 0}` : ""
   }${resultNote}（问题来源：${data.questionsFrom === "all" ? "全部问题（含剔除）" : "仅保留问题"}）· 离线文件：${data.reviewPath}${data.auditPath ? ` · 审计报告：${data.auditPath}` : ""}${data.correctionPath ? ` · 自查修正报告：${data.correctionPath}` : ""}${data.statusPath ? ` · 精简状态：${data.statusPath}` : ""}${data.knowledgePath ? ` · 知识清单：${data.knowledgePath}` : ""}${data.planPath ? ` · 视角规划：${data.planPath}` : ""}${data.crossCheckPath ? ` · 跨块复核：${data.crossCheckPath}` : ""}${data.withinCheckPath ? ` · 块内复核：${data.withinCheckPath}` : ""}${data.pipelineRefPath ? ` · 三阶段参考：${data.pipelineRefPath}` : ""}${partsNote}`;
   renderWorkflowStatus(data.workflow);
   renderGaStats(data.stats);
@@ -849,6 +870,14 @@ function renderGaStats(stats) {
     </tbody>`;
   box.appendChild(ovTable);
 
+  if (stats.byComplexity) {
+    const cx = document.createElement("table");
+    cx.className = "stats-table";
+    cx.innerHTML = `<thead><tr><th>复杂度</th><th>生成</th><th>保留</th><th>剔除</th></tr></thead><tbody>${
+      Object.entries(stats.byComplexity).map(([k, v]) => `<tr><td>${k}</td><td>${v.generated}</td><td>${v.kept}</td><td>${v.excluded}</td></tr>`).join("")
+    }</tbody>`;
+    box.appendChild(cx);
+  }
   const gaNames = Object.keys(stats.byGa || {});
   if (gaNames.length) {
     const table = document.createElement("table");
@@ -1009,24 +1038,39 @@ function showChunk(index) {
           .join("")}
       </tbody>`;
     det.appendChild(kpTable);
-    if ((c.plan || {}).planItems && c.plan.planItems.length) {
+    if (c.plan && Array.isArray(c.plan.individualAssessments)) {
+      const cs = c.plan.candidateStatistics || {};
       const planTitle = document.createElement("p");
       planTitle.className = "hint";
-      planTitle.textContent = `Stage 2 视角规划（${c.plan.planItems.length} 个规划项 · ${c.plan.excludedTargets.length} 个目标被排除）：`;
+      planTitle.textContent = `复杂度关系规划：个体可问 ${cs.eligibleIndividualTargets ?? 0} · 候选对 ${cs.pairCandidates ?? 0} · 已验证边 ${cs.validatedEdges ?? 0} · 多知识组 ${cs.multiGroupCandidates ?? 0} · 批准组 ${cs.approvedGroups ?? 0}`;
       det.appendChild(planTitle);
-      const planTable = document.createElement("table");
-      planTable.className = "stats-table";
-      planTable.innerHTML = `
-        <thead><tr><th>知识目标</th><th>候选视角（价值）</th><th>推荐视角（Stage 3 只执行这些）</th></tr></thead>
-        <tbody>
-          ${c.plan.planItems
-            .map(
-              (item) =>
-                `<tr><td>${item.knowledgeTargets.join(", ")}</td><td>${(item.candidatePerspectives || []).map((cp) => `${cp.perspective}(${cp.value})`).join(", ") || "—"}</td><td>${(item.recommendedPerspectives || []).join(", ") || "—"}</td></tr>`
-            )
-            .join("")}
-        </tbody>`;
-      det.appendChild(planTable);
+      const aTable = document.createElement("table");
+      aTable.className = "stats-table";
+      aTable.innerHTML = `<thead><tr><th>知识目标</th><th>个体可问</th><th>价值</th><th>关系角色</th></tr></thead><tbody>${
+        c.plan.individualAssessments.map((a) => `<tr><td>${a.targetId}</td><td>${a.individualQuestionEligible ? "是" : "否"}</td><td>${a.individualQuestionValue}</td><td>${a.relationshipRole}</td></tr>`).join("")
+      }</tbody>`;
+      det.appendChild(aTable);
+      if ((c.plan.pairwiseRelations || []).length) {
+        const pTable = document.createElement("table");
+        pTable.className = "stats-table";
+        pTable.innerHTML = `<thead><tr><th>候选对</th><th>关系存在</th><th>图边</th><th>成对问题</th><th>类型</th></tr></thead><tbody>${
+          c.plan.pairwiseRelations.map((v) => `<tr><td>${v.candidateId}</td><td>${v.relationExists ? "是" : "否"}</td><td>${v.graphEligible ? "是" : "否"}</td><td>${v.pairwiseQuestionWorthy ? "是" : "否"}</td><td>${v.relationType || "—"}</td></tr>`).join("")
+        }</tbody>`;
+        det.appendChild(pTable);
+      }
+      if ((c.plan.integratedGroups || []).length) {
+        const gTable = document.createElement("table");
+        gTable.className = "stats-table";
+        gTable.innerHTML = `<thead><tr><th>多知识组</th><th>批准</th><th>目标</th><th>结构</th></tr></thead><tbody>${
+          c.plan.integratedGroups.map((g) => `<tr><td>${g.groupId}</td><td>${g.approved ? "是" : "否"}</td><td>${(g.approvedTargets || []).join(", ") || "—"}</td><td>${g.integrationStructure || "—"}</td></tr>`).join("")
+        }</tbody>`;
+        det.appendChild(gTable);
+      }
+    } else if ((c.plan || {}).planItems && c.plan.planItems.length) {
+      const planTitle = document.createElement("p");
+      planTitle.className = "hint";
+      planTitle.textContent = `旧版 Stage 2 视角规划（${c.plan.planItems.length} 个规划项）：`;
+      det.appendChild(planTitle);
     }
     detail.appendChild(det);
   }
@@ -1074,8 +1118,8 @@ function showChunk(index) {
     }
     const badge = document.createElement("span");
     badge.className = "ga-badge";
-    badge.textContent = q.perspective || q.gaPair || "general";
-    badge.title = "主视角（GA = question perspective；gaPair 字段镜像主视角名）";
+    badge.textContent = q.complexityLevel ? `L${q.complexityLevel} ${q.complexityType || ""}` : q.perspective || q.gaPair || "general";
+    badge.title = q.complexityLevel ? "复杂度层级（Level 1/2/3；perspective/gaPair 仅为兼容别名）" : "旧产物：视角别名";
     line.appendChild(badge);
     if (q.knowledgeTargets && q.knowledgeTargets.length) {
       const kt = document.createElement("span");
