@@ -122,7 +122,7 @@ function generatePairwiseCandidates(inventory, assessment, settings = {}) {
   const nodeById = new Map(nodes.map((p) => [p.id, p]));
   const eligibleCount = nodes.length;
   const maxNeighbors = Math.max(1, Math.min(20, Number(cfg.maxNeighborsPerTarget) || 6));
-  const maxPairs = Math.max(1, Math.min(200, Number(cfg.maxPairCandidates) || 80));
+  const maxPairs = Math.max(1, Math.min(80, Number(cfg.maxPairCandidates) || 80));
   const anchor = new Map(nodes.map((p) => [p.id, anchorSets(p)]));
   const tokens = new Map(nodes.map((p) => [p.id, tokenSet(`${p.proposition} ${(p.keyEntities || []).join(" ")}`)]));
   const candidates = new Map();
