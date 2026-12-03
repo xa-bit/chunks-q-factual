@@ -1267,7 +1267,7 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
         result.status = parsed ? "empty" : "generation_failed";
         result.error = result.error || (parsed ? "模型未返回可用问题" : "生成失败");
         if (corrTok.calls) tokensByChunk[chunk.index] = mergeTokenStats(tokensByChunk[chunk.index] || newTokenStats(), corrTok);
-        result.tokens = { calls: corrTok.calls, totalTokens: corrTok.totalTokens };
+        result.tokens = { calls: corrTok.calls, promptTokens: corrTok.promptTokens, completionTokens: corrTok.completionTokens, totalTokens: corrTok.totalTokens };
         blockResults.push(result);
         continue;
       }
@@ -1351,7 +1351,7 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
       result.newTotal = newRows.length;
       result.newKept = newRows.filter((r) => !r.excluded).length;
       result.newExcluded = newRows.filter((r) => r.excluded).length;
-      result.tokens = { calls: corrTok.calls, totalTokens: corrTok.totalTokens };
+      result.tokens = { calls: corrTok.calls, promptTokens: corrTok.promptTokens, completionTokens: corrTok.completionTokens, totalTokens: corrTok.totalTokens };
       result.newFailures = newRows
         .filter((r) => r.excludedBy === "format" || r.excludedBy === "formatLlm")
         .map((r) => ({
@@ -1420,7 +1420,7 @@ async function processDocument({ chunksPath, outDir, settings, stem: stemOverrid
       tokens: k.tokens,
     }))
   );
-  writeStatusFile(paths.status, rows); // 精简状态：仅 q + 保留/剔除 + 重合对象
+  writeStatusFile(paths.status, rows, fullStats.tokens); // 精简状态：仅 q + 保留/剔除 + 重合对象 + token
   writeJsonl(paths.qAll, rows); // 全部（含剔除，浏览/审阅用）
   writeJsonl(paths.q, keptRows); // q-a 契约：仅保留的问题
 

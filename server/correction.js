@@ -135,6 +135,13 @@ function correctionMarkdown(d) {
   lines.push(`- 自查/复核模型 / judge model: ${d.judgeModel || "—"}`);
   lines.push(`- 问题生成提示词 md5: ${d.generationPromptMd5 || "—"}`);
   lines.push(`- 自查提示词 md5: ${d.formatPromptMd5 || "—"}`);
+  const corrCalls = (d.blocks || []).reduce((n, b) => n + (b.tokens?.calls || 0), 0);
+  const corrPrompt = (d.blocks || []).reduce((n, b) => n + (b.tokens?.promptTokens || 0), 0);
+  const corrCompletion = (d.blocks || []).reduce((n, b) => n + (b.tokens?.completionTokens || 0), 0);
+  const corrTotal = (d.blocks || []).reduce((n, b) => n + (b.tokens?.totalTokens || 0), 0);
+  if (corrCalls || corrTotal) {
+    lines.push(`- Token 消耗 / usage（本次重跑）: ${corrCalls} calls · prompt ${corrPrompt.toLocaleString("en-US")} + completion ${corrCompletion.toLocaleString("en-US")} = **${corrTotal.toLocaleString("en-US")} tokens**`);
+  }
   lines.push("");
   if (d.precheck) {
     lines.push("### 0. 本次预检 / Precheck");

@@ -133,6 +133,21 @@ function statsMarkdown(stats) {
     lines.push("");
     lines.push(`- Manual review: ${stats.manualReview.accepted} accepted, ${stats.manualReview.rejected} rejected, ${stats.manualReview.edited} edited, ${stats.manualReview.pending} pending`);
   }
+  const tok = stats.tokens;
+  if (tok) {
+    const n = (v) => Number(v || 0).toLocaleString("en-US");
+    lines.push("");
+    lines.push("### Token usage");
+    lines.push("");
+    lines.push(`- Total: ${n(tok.calls)} calls · prompt ${n(tok.promptTokens)} + completion ${n(tok.completionTokens)} = **${n(tok.totalTokens)} tokens**${tok.missingUsage ? ` · ${tok.missingUsage} calls missing usage` : ""}`);
+    const stages = Object.entries(tok.byStage || {});
+    if (stages.length) {
+      lines.push("");
+      lines.push("| Stage | Calls | Prompt | Completion | Total |");
+      lines.push("|---|---:|---:|---:|---:|");
+      for (const [name, v] of stages) lines.push(`| ${name} | ${n(v.calls)} | ${n(v.promptTokens)} | ${n(v.completionTokens)} | ${n(v.totalTokens)} |`);
+    }
+  }
   lines.push("");
   return lines.join("\n");
 }

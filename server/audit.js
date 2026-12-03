@@ -600,6 +600,10 @@ function auditMarkdown(data) {
       lines.push(`#### ${q.id} [${q.complexityLevel ? `L${q.complexityLevel} ${q.complexityType || ""}` : q.perspective || q.gaPair} · ${q.track}${q.turn > 1 ? ` · turn ${q.turn}` : ""}${(q.knowledgeTargets || []).length ? ` · targets: ${q.knowledgeTargets.join(",")}` : ""}${q.manualReview ? ` · review: ${q.manualReview}` : ""}] — ${q.excluded ? "❌ EXCLUDED" : "✔ KEPT"}`);
       lines.push("");
       lines.push(`- **Question**: ${q.question}`);
+      if (q.tokens) {
+        const n = (v) => Number(v || 0).toLocaleString("en-US");
+        lines.push(`- **Tokens**: prompt ${n(q.tokens.promptTokens)} + completion ${n(q.tokens.completionTokens)} = ${n(q.tokens.totalTokens)}${q.tokens.calls ? ` (${q.tokens.calls} calls share)` : ""}`);
+      }
       const ev = q.evidence || {};
       lines.push(`- **Evidence**（${ev.quote ? (ev.auto ? "auto-located" : "model-provided (legacy)") : "no evidence"}${ev.id ? ` · ${ev.id}` : ""}）:`);
       if (ev.quote) {

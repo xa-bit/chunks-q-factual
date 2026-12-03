@@ -81,7 +81,7 @@ function sourceLabel(key) {
 }
 
 /** 生成 Markdown 表格：仅 ID / Chunk / 问题 / 保留或舍弃 / 剔除来源 / 说明 / 重合对象 */
-function statusMarkdown(rows) {
+function statusMarkdown(rows, tokens = null) {
   const list = buildStatusRows(rows);
   const lines = [
     "| ID | Chunk | 问题 | 状态 | 剔除来源 | 说明 | 与哪个问题重合 |",
@@ -92,12 +92,17 @@ function statusMarkdown(rows) {
       `| ${mdCell(r.id)} | ${r.chunk != null ? r.chunk : "—"} | ${mdCell(r.question)} | ${r.keep ? "保留" : "舍弃"} | ${mdCell(sourceLabel(r.excludedBy))} | ${mdCell(r.reason || "—")} | ${mdCell(overlapText(r.overlapWith))} |`
     );
   }
+  if (tokens) {
+    const n = (v) => Number(v || 0).toLocaleString("en-US");
+    lines.push("");
+    lines.push(`- Token 消耗 / usage: ${n(tokens.calls)} calls · prompt ${n(tokens.promptTokens)} + completion ${n(tokens.completionTokens)} = **${n(tokens.totalTokens)} tokens**${tokens.missingUsage ? `（${tokens.missingUsage} 次无 usage）` : ""}`);
+  }
   return lines.join("\n") + "\n";
 }
 
-function writeStatusFile(file, rows) {
+function writeStatusFile(file, rows, tokens = null) {
   const list = buildStatusRows(rows);
-  fs.writeFileSync(file, statusMarkdown(rows), "utf8");
+  fs.writeFileSync(file, statusMarkdown(rows, tokens), "utf8");
   return list.length;
 }
 

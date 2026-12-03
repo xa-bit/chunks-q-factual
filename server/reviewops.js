@@ -41,7 +41,7 @@ function writeBackReviewState({ paths, stem, inputPath, chunks, rows }) {
   const fullStats = buildStats({ questions: rows, gaPairNames: allGas, sampleSummary: oldStats?.stats?.sampleCheck || null });
   const oldTokens = oldStats?.stats?.tokens;
   if (oldTokens) fullStats.tokens = oldTokens;
-  writeStatusFile(paths.status, rows);
+  writeStatusFile(paths.status, rows, oldTokens || null);
   writeJsonl(paths.qAll, rows);
   writeJsonl(paths.q, keptRows);
   fs.writeFileSync(paths.stats, JSON.stringify({ stem, createdAt: nowIso(), stats: fullStats }, null, 2), "utf8");

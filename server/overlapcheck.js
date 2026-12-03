@@ -308,6 +308,22 @@ function reportMarkdown({ stem, createdAt, audit, scope = "global" }) {
     for (const c of audit.changes) lines.push(`| ${c.id} | ${c.change} | ${c.before} | ${c.after} |`);
   }
   lines.push("");
+  lines.push("## 4. Token usage");
+  lines.push("");
+  if (audit.tokens) {
+    const n = (v) => Number(v || 0).toLocaleString("en-US");
+    lines.push(`- 当前累计（含此前生成/检查）：${n(audit.tokens.calls)} calls · prompt ${n(audit.tokens.promptTokens)} + completion ${n(audit.tokens.completionTokens)} = **${n(audit.tokens.totalTokens)} tokens**${audit.tokens.missingUsage ? ` · ${audit.tokens.missingUsage} calls missing usage` : ""}`);
+    const stages = Object.entries(audit.tokens.byStage || {});
+    if (stages.length) {
+      lines.push("");
+      lines.push("| Stage | Calls | Prompt | Completion | Total |");
+      lines.push("|---|---:|---:|---:|---:|");
+      for (const [name, v] of stages) lines.push(`| ${name} | ${n(v.calls)} | ${n(v.promptTokens)} | ${n(v.completionTokens)} | ${n(v.totalTokens)} |`);
+    }
+  } else {
+    lines.push("（无 token 记录）");
+  }
+  lines.push("");
   return lines.join("\n") + "\n";
 }
 
@@ -330,7 +346,7 @@ async function runOverlapCheck({ scope = "global", onlyFlagged = false, inputPat
   const allGas = [...new Set(rows.map((r) => r.gaPair || r.perspective).filter(Boolean))];
   const fullStats = buildStats({ questions: rows, gaPairNames: allGas, sampleSummary: oldStats?.stats?.sampleCheck || null });
   fullStats.tokens = { ...tokens, byStage: { ...tokens.byStage }, byChunk: tokens.byChunk };
-  writeStatusFile(paths.status, rows);
+  writeStatusFile(paths.status, rows, fullStats.tokens);
   const writeJsonl = (file, list) => fs.writeFileSync(file, list.map((r) => JSON.stringify(r)).join("\n") + (list.length ? "\n" : ""), "utf8");
   writeJsonl(paths.qAll, rows);
   writeJsonl(paths.q, keptRows);

@@ -426,7 +426,7 @@ async function runStandaloneCorrection({ inputPath, outDir, settings, log = () =
   const fullStats = buildStats({ questions: rows, gaPairNames: allGas, sampleSummary: oldStats?.stats?.sampleCheck || null });
   fullStats.tokens = { ...tokens, byStage: { ...tokens.byStage }, byChunk: tokensByChunk };
   const writeJsonl = (file, list) => fs.writeFileSync(file, list.map((r) => JSON.stringify(r)).join("\n") + (list.length ? "\n" : ""), "utf8");
-  writeStatusFile(paths.status, rows);
+  writeStatusFile(paths.status, rows, fullStats.tokens);
   writeJsonl(paths.qAll, rows);
   writeJsonl(paths.q, keptRows);
   fs.writeFileSync(paths.stats, JSON.stringify({ stem, createdAt: nowIso(), stats: fullStats }, null, 2), "utf8");
