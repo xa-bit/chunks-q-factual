@@ -284,7 +284,8 @@ async function handleApi(req, res, pathname, body) {
   }
 
   if (pathname === "/api/process") {
-    if (busy || current) return sendJson(res, 409, { error: "已有处理任务在执行中" });
+    if (busy || (current && !current.done)) return sendJson(res, 409, { error: "已有处理任务在执行中" });
+    const asyncMode = body.async === true;
     const chunksPath = String(body.inputPath || "").trim();
     const outDir = String(body.outDir || "").trim();
     const force = body.force === true || state.settings.force;
@@ -303,24 +304,48 @@ async function handleApi(req, res, pathname, body) {
     if (!force && fs.existsSync(qPath)) {
       return sendJson(res, 200, { ok: true, skipped: true, reason: "已存在 " + qPath, qPath });
     }
-    busy = true;
-    current = { stopped: false, abort: new AbortController() };
     const logs = [];
+    const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const log = (line) => {
-      logs.push(String(line).slice(0, 500));
-      console.log("  [chunks-q-factual] " + line);
+      const text = String(line).slice(0, 500);
+      logs.push(text);
+      if (current) current.lastLog = text;
+      console.log("  [chunks-q-factual] " + text);
     };
+    const run = () => processDocument({
+      chunksPath,
+      outDir,
+      settings: state.settings,
+      stem,
+      log,
+      stop: current,
+      force, // 覆盖模式：true 时忽略分块缓存（-q-parts/），全部块重新生成
+      chunkIndexes: chunkIndexes && chunkIndexes.length ? chunkIndexes : null,
+    });
+
+    if (asyncMode) {
+      current = { stopped: false, abort: new AbortController(), jobId, logs, done: false, result: null, error: null, startedAt: Date.now(), lastLog: "" };
+      busy = true;
+      // 后台执行，立即返回 jobId；浏览器不再维持长 HTTP 请求。
+      (async () => {
+        try {
+          const result = await run();
+          result.logs = logs;
+          if (current) current.result = result;
+        } catch (e) {
+          if (current) current.error = e.message || String(e);
+        } finally {
+          if (current) current.done = true;
+          busy = false;
+        }
+      })();
+      return sendJson(res, 200, { ok: true, async: true, jobId });
+    }
+
+    busy = true;
+    current = { stopped: false, abort: new AbortController(), jobId, logs, done: false, lastLog: "" };
     try {
-      const result = await processDocument({
-        chunksPath,
-        outDir,
-        settings: state.settings,
-        stem,
-        log,
-        stop: current,
-        force, // 覆盖模式：true 时忽略分块缓存（-q-parts/），全部块重新生成
-        chunkIndexes: chunkIndexes && chunkIndexes.length ? chunkIndexes : null,
-      });
+      const result = await run();
       result.logs = logs;
       return sendJson(res, 200, result);
     } catch (e) {
@@ -331,9 +356,28 @@ async function handleApi(req, res, pathname, body) {
     }
   }
 
+  // 异步任务状态：浏览器轮询此接口，避免长 /api/process 请求被网络中断后误报 Failed to fetch。
+  if (pathname === "/api/job-status") {
+    const jobId = String(body.jobId || "").trim();
+    if (!current || !current.jobId || current.jobId !== jobId) {
+      return sendJson(res, 404, { error: "任务不存在或已被新的任务替换" });
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      jobId,
+      done: current.done === true,
+      stopped: current.stopped === true,
+      logs: current.logs || [],
+      lastLog: current.lastLog || "",
+      result: current.done ? current.result : null,
+      error: current.done ? current.error || null : null,
+      elapsedSec: Math.round((Date.now() - (current.startedAt || Date.now())) / 1000),
+    });
+  }
+
   // 独立自查纠错：对已有问题生成记录执行一次格式拒绝 → chunk+GA 整块重跑 → 再自查。
   if (pathname === "/api/self-correct") {
-    if (busy || current) return sendJson(res, 409, { error: "已有处理任务在执行中" });
+    if (busy || (current && !current.done)) return sendJson(res, 409, { error: "已有处理任务在执行中" });
     const inputPath = String(body.inputPath || "").trim();
     if (!inputPath) return sendJson(res, 400, { error: "缺少 inputPath（-chunks.jsonl 路径）" });
     if (!/-chunks\.jsonl$/i.test(path.basename(inputPath)))
@@ -379,7 +423,7 @@ async function handleApi(req, res, pathname, body) {
 
   // 独立重合度复核（块内 / 跨块，只检查、不重跑问题生成）。
   if (pathname === "/api/overlap-check" || pathname === "/api/cross-check") {
-    if (busy || current) return sendJson(res, 409, { error: "已有处理任务在执行中" });
+    if (busy || (current && !current.done)) return sendJson(res, 409, { error: "已有处理任务在执行中" });
     const inputPath = String(body.inputPath || "").trim();
     if (!inputPath) return sendJson(res, 400, { error: "缺少 inputPath（-chunks.jsonl 路径）" });
     if (!/-chunks\.jsonl$/i.test(path.basename(inputPath)))
@@ -430,7 +474,13 @@ async function handleApi(req, res, pathname, body) {
   }
 
   if (pathname === "/api/status") {
-    return sendJson(res, 200, { ok: true, busy, hasStop: !!current });
+    return sendJson(res, 200, {
+      ok: true, busy, hasStop: !!(current && !current.done),
+      jobId: current && current.jobId || null,
+      done: current ? current.done === true : true,
+      lastLog: current && current.lastLog || "",
+      elapsedSec: current && current.startedAt ? Math.round((Date.now() - current.startedAt) / 1000) : 0,
+    });
   }
 
   if (pathname === "/api/test-model") {

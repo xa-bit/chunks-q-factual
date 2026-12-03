@@ -609,6 +609,32 @@ $("stop-btn").addEventListener("click", async () => {
   $("process-summary").textContent = "正在立即停止（中断当前请求并清理未完成产物）…";
 });
 
+/** 异步任务：启动后返回 jobId，轮询状态；浏览器不再维持长 HTTP 请求。 */
+async function runProcessAsync(payload) {
+  const start = await api("/api/process", { ...payload, async: true });
+  if (start.skipped) return start;
+  const jobId = start.jobId;
+  let failures = 0;
+  for (;;) {
+    let st = null;
+    try {
+      st = await api("/api/job-status", { jobId });
+      failures = 0;
+    } catch (e) {
+      failures++;
+      if (failures >= 8) throw new Error("任务状态连接中断（任务可能仍在后台；请刷新后查看结果）");
+      await sleep(1500);
+      continue;
+    }
+    if (st.lastLog) $("process-summary").textContent = `${st.elapsedSec ? `[${st.elapsedSec}s] ` : ""}${st.lastLog}`;
+    if (st.done) {
+      if (st.error) throw new Error(st.error);
+      return st.result || { ok: true, logs: st.logs || [] };
+    }
+    await sleep(1000);
+  }
+}
+
 $("process-btn").addEventListener("click", async () => {
   if (running) return;
   const items = entries.filter((e) => e.status !== "error" && (e.status === "ready" || $("force").checked));
@@ -630,7 +656,7 @@ $("process-btn").addEventListener("click", async () => {
       const chunkIndexes = chunkSelection.inputPath === e.inputPath && chunkSelection.indexes.size
         ? [...chunkSelection.indexes]
         : null;
-      const r = await api("/api/process", {
+      const r = await runProcessAsync({
         inputPath: e.inputPath,
         outDir: e.outDir,
         force: settings.force,
