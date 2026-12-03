@@ -349,8 +349,8 @@ const partRows = [
 ];
 const partFile = path.join(partsTmp, partFileName(2, "CHUNK-BODY"));
 const knowledgeFile = path.join(partsTmp, knowledgeCacheFileName(2, "CHUNK-BODY"));
-check("缓存文件名含块号与内容哈希（内容变则名变）", partFileName(2, "CHUNK-BODY") === partFileName(2, "CHUNK-BODY") && partFileName(2, "OTHER") !== partFileName(2, "CHUNK-BODY") && /chunk-2-[0-9a-f]{8}\.jsonl/.test(partFileName(2, "X")));
-check("知识缓存文件名与问题缓存同哈希", knowledgeCacheFileName(2, "CHUNK-BODY") === knowledgeFile.split(path.sep).pop() && /knowledge-2-[0-9a-f]{8}\.json/.test(knowledgeCacheFileName(2, "X")));
+check("缓存文件名含块号与内容哈希（内容变则名变）", partFileName(2, "CHUNK-BODY") === partFileName(2, "CHUNK-BODY") && partFileName(2, "OTHER") !== partFileName(2, "CHUNK-BODY") && /chunk-2-[0-9a-f]{8}-complexity-v2\.jsonl/.test(partFileName(2, "X")));
+check("知识缓存文件名与问题缓存同哈希", knowledgeCacheFileName(2, "CHUNK-BODY") === knowledgeFile.split(path.sep).pop() && /knowledge-2-[0-9a-f]{8}-complexity-v2\.json/.test(knowledgeCacheFileName(2, "X")));
 writePartRows(partFile, partRows);
 const loadedPart = loadPartRows(partFile, 2);
 check("问题缓存读写回环：行数与字段保真", loadedPart.length === 2 && loadedPart[0].tempId === "t2-relational-1" && loadedPart[0].knowledgeTargets.join("+") === "K1" && loadedPart[1].perspective === "integrative");

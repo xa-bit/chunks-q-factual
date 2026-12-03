@@ -101,7 +101,7 @@ function normalizeInventory(parsed, { log = () => {}, text = "" } = {}) {
         return sourceText.includes(x.replace(/\s+/g, " ").trim());
       });
     if (sourceText && Array.isArray(p.source_evidence) && evidence.length !== p.source_evidence.length) {
-      dropped.push(`${id}: 部分 source_evidence 无法在原文中匹配，已忽略`);
+      dropped.push(`${id}: 部分 source_evidence 未逐字匹配原文（仅保留匹配项，知识点保留）`);
     }
     const anchors = (arr) => [...new Set((Array.isArray(arr) ? arr : []).map((x) => String(x || "").trim()).filter(Boolean))].slice(0, 12);
     seen.add(id);

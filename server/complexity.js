@@ -56,7 +56,11 @@ function createGate(limit) {
 }
 
 function stageMaxTokens(model, estimate) {
-  return Math.max(Number(model && model.maxTokens) || 2048, Math.ceil(estimate + 800));
+  const configured = Number(model && model.maxTokens) || 2048;
+  // DeepSeek reasoning models consume output budget before the final JSON answer.
+  // A 4096 cap can leave content empty even when the API reports a valid response.
+  const deepseek = /deepseek/i.test(String(model && (model.endpoint || model.modelId || model.modelName) || ""));
+  return Math.max(configured, deepseek ? 8192 : 0, Math.ceil(estimate + 800));
 }
 
 function normalizeIndividualAssessment(parsed, inventory, { log = () => {} } = {}) {
@@ -118,7 +122,7 @@ function generatePairwiseCandidates(inventory, assessment, settings = {}) {
   const nodeById = new Map(nodes.map((p) => [p.id, p]));
   const eligibleCount = nodes.length;
   const maxNeighbors = Math.max(1, Math.min(20, Number(cfg.maxNeighborsPerTarget) || 6));
-  const maxPairs = Math.max(1, Math.min(500, Number(cfg.maxPairCandidates) || 100));
+  const maxPairs = Math.max(1, Math.min(200, Number(cfg.maxPairCandidates) || 80));
   const anchor = new Map(nodes.map((p) => [p.id, anchorSets(p)]));
   const tokens = new Map(nodes.map((p) => [p.id, tokenSet(`${p.proposition} ${(p.keyEntities || []).join(" ")}`)]));
   const candidates = new Map();
@@ -451,7 +455,7 @@ async function runComplexityStagesForChunk({
     // Step 4 batched validation
     let pairVerdicts = [];
     if (pairCandidates.length && relCfg.enabled !== false) {
-      const batchSize = Math.max(5, Math.min(40, Number(relCfg.pairBatchSize) || 20));
+      const batchSize = Math.max(3, Math.min(8, Number(relCfg.pairBatchSize) || 8));
       const batches = [];
       for (let i = 0; i < pairCandidates.length; i += batchSize) batches.push(pairCandidates.slice(i, i + batchSize));
       let failedBatches = 0;
@@ -462,7 +466,7 @@ async function runComplexityStagesForChunk({
           inventory: jsonBlock({ chunk_overview: inventory.overview, knowledge_inventory: inventory.points, knowledge_relations: inventory.relations }),
           assessments: jsonBlock(assessment.assessments),
           candidate_pairs: jsonBlock(batches[bi]),
-        });
+        }) + "\n\nKeep JSON compact; each reason <= 25 words. Return valid JSON only.";
         prompts.pairValidation = p4;
         let done = false;
         for (let attempt = 1; attempt <= 2 && !done; attempt++) {
@@ -522,7 +526,7 @@ async function runComplexityStagesForChunk({
     // Step 6 batched integration validation
     let integrationVerdicts = [];
     if (multiCandidates.length && relCfg.enabled !== false) {
-      const batchSize = Math.max(2, Math.min(20, Number(relCfg.multiBatchSize) || 8));
+      const batchSize = Math.max(2, Math.min(4, Number(relCfg.multiBatchSize) || 4));
       const batches = [];
       for (let i = 0; i < multiCandidates.length; i += batchSize) batches.push(multiCandidates.slice(i, i + batchSize));
       let failedBatches = 0;
@@ -534,7 +538,7 @@ async function runComplexityStagesForChunk({
           validated_edges: jsonBlock(graph.edges),
           candidate_groups: jsonBlock(batches[bi]),
           lower_level_plans: jsonBlock({ individual: individualPlans, pairwise: pairPlans }),
-        });
+        }) + "\n\nKeep JSON compact; each reason <= 25 words. Return valid JSON only.";
         prompts.multiValidation = p6;
         let done = false;
         for (let attempt = 1; attempt <= 2 && !done; attempt++) {

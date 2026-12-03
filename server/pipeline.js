@@ -262,14 +262,17 @@ function toQuestionRow(q, i, stem) {
 // 上游分块内容变化后旧缓存自然失配（不命中即重新生成）。
 // ---------------------------------------------------------------------------
 
-/** 分块缓存文件名（内容哈希前 8 位；同一块内容变化 → 新文件名 → 缓存失效） */
+// 缓存版本：架构/字段语义变化时递增，旧缓存文件名自然失配，避免旧三阶段产物被新管线复用。
+const PART_CACHE_VERSION = "complexity-v2";
+
+/** 分块缓存文件名（内容哈希前 8 位 + 架构版本；同一块内容/架构变化 → 新文件名 → 缓存失效） */
 function partFileName(chunkIndex, content) {
-  return `chunk-${chunkIndex}-${md5(String(content || "")).slice(0, 8)}.jsonl`;
+  return `chunk-${chunkIndex}-${md5(String(content || "")).slice(0, 8)}-${PART_CACHE_VERSION}.jsonl`;
 }
 
-/** Stage 1/2 知识+规划缓存文件名（与问题缓存同一内容哈希） */
+/** Stage 1/2 知识+规划缓存文件名（与问题缓存同一内容哈希与版本） */
 function knowledgeCacheFileName(chunkIndex, content) {
-  return `knowledge-${chunkIndex}-${md5(String(content || "")).slice(0, 8)}.json`;
+  return `knowledge-${chunkIndex}-${md5(String(content || "")).slice(0, 8)}-${PART_CACHE_VERSION}.json`;
 }
 
 /** 写单块问题缓存（空数组也写：标记该块已处理完，重跑时不再生成） */

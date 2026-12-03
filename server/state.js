@@ -80,10 +80,10 @@ const DEFAULT_SETTINGS = {
     relationshipAnalysis: {
       enabled: true,
       modelKey: "primary",
-      pairBatchSize: 20,
-      maxPairCandidates: 100,
+      pairBatchSize: 8,
+      maxPairCandidates: 80,
       maxNeighborsPerTarget: 6,
-      multiBatchSize: 8,
+      multiBatchSize: 4,
       maxGroupSize: 5,
       maxMultiGroups: 20,
     },

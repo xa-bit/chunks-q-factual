@@ -26,7 +26,9 @@ function chatUrls(endpoint) {
 function extractContent(json) {
   const msg = json && json.choices && json.choices[0] && json.choices[0].message;
   if (!msg) return "";
-  return String(msg.content || msg.reasoning_content || "").trim();
+  // 只接受最终答案 content；reasoning_content 是思维链，不是结构化答案。
+  // 若 max_tokens 被 reasoning 耗尽，content 为空，必须明确失败，不能把思维链当 JSON 解析。
+  return String(msg.content || "").trim();
 }
 
 /**
@@ -61,10 +63,11 @@ async function chatCompletion(cfg, prompt, { timeoutMs = 600000, retries = 1, sy
         });
         if (res.status === 404 || res.status === 405) continue; // 换下一个 URL 形态
         if (!res.ok) throw new Error(`HTTP ${res.status}: ${clip(res.text, 150)}`);
+        const fr = res.json && res.json.choices && res.json.choices[0] && res.json.choices[0].finish_reason;
+        if (fr === "length") throw new Error(`模型输出 token 用尽（finish_reason=length），请减小批次或增大 maxTokens: ${clip(res.text, 150)}`);
         const content = extractContent(res.json);
         if (!content) throw new Error(`空响应: ${clip(res.text, 150)}`);
         if (tokens || onUsage) {
-          const fr = res.json && res.json.choices && res.json.choices[0] && res.json.choices[0].finish_reason;
           if (tokens) recordUsage(tokens, stage || "未标注", res.json && res.json.usage, fr);
           if (onUsage) onUsage(res.json && res.json.usage, fr);
         }
@@ -118,7 +121,7 @@ async function preflightModel(cfg, { timeoutMs = 30000, signal } = {}) {
     }
   }
   try {
-    const out = await chatCompletion({ ...cfg, maxTokens: 8 }, "Reply with exactly: OK", { timeoutMs, retries: 0, signal });
+    const out = await chatCompletion({ ...cfg, maxTokens: 128 }, "Reply with exactly: OK", { timeoutMs, retries: 0, signal });
     return { ok: /ok/i.test(out) || out.length > 0, detail: `probe ok: ${clip(out, 40)}` };
   } catch (e) {
     return { ok: false, detail: `${e.message}${healthErr ? `（/health: ${healthErr.message}）` : ""}` };
