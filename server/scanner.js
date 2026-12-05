@@ -26,7 +26,7 @@ const SELF_CORRECTION_SUFFIX = "-q-self-check-correction.md"; // 自查修正报
 const STATUS_SUFFIX = "-q-status.md"; // 精简问题状态（仅 q + 保留/剔除/重合对象）
 const CROSS_CHECK_SUFFIX = "-q-cross-chunk-check.md"; // 跨块重合度复核报告
 const WITHIN_CHECK_SUFFIX = "-q-within-chunk-check.md"; // 块内重合度复核报告
-const PIPELINE_REF_SUFFIX = "-q-pipeline-prompts.md"; // 三阶段流程/提示词/三视角参考
+const PIPELINE_REF_SUFFIX = "-q-pipeline-prompts.md"; // 十步复杂度架构参考（流程/提示词/Level 定义）
 
 /** 从 -chunks.jsonl 路径取文献 stem（<stem>-chunks.jsonl → <stem>） */
 function chunksStem(inputPath) {

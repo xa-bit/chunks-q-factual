@@ -45,7 +45,7 @@ const DEFAULT_SETTINGS = {
   intervalSec: 3, // 逐文件间隔
   force: false, // 覆盖已存在的 -q.jsonl
   taskConfig: {
-    knowledgePointLength: 1000, // 每 N 字符提取约 1 个知识点（引导 Stage 1，上限 20/块；最终问题数由 Stage 2 视角规划决定）
+    knowledgePointLength: 1000, // 每 N 字符提取约 1 个知识点（引导 Step 1，上限 20/块；最终问题数由 Step 2–6 复杂度计划决定）
     // 前提附录（前提包在 md-chunks 切分侧构建，随 chunks.jsonl 的 premise 字段到达；
     // appendToChunk 决定问题侧是否把前提附加进 chunkContent，q-a 生成答案时上下文自含前提）
     derivationContext: {
