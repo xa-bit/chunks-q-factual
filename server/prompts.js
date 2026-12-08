@@ -1,20 +1,20 @@
 "use strict";
 
 /**
- * chunks-q 提示词（问题侧）——知识驱动管线的单一事实源（Single Source of Truth）。
+ * chunks-q 提示词（问题侧）——下游问题生成系统的单一事实源（Single Source of Truth）。
  *
- * 新架构三阶段提示词（promptlibrary / 审计 / 运行时执行共用同一份定义）：
- *   KNOWLEDGE_ANALYSIS_PROMPT     Stage 1 科学内容分析与知识提取（字符→知识点配额）
- *   PERSPECTIVE_PLANNING_PROMPT   Stage 2 问题视角规划（三视角动态选择，不生成问题）
- *   KNOWLEDGE_QUESTION_PROMPT     Stage 3 知识驱动问题生成（按规划执行，不执行未选视角）
+ * 本项目消费上游 chunks / knowledge points / knowledge groups，只负责问题生成与质量管理，
+ * 不再做知识提取与知识关系发现。上游知识群格式未定稿，不含任何上游发现类提示词。
  *
- * 辅助/检查阶段：FOLLOWUP_PROMPT（多轮追问）、FORMAT_CHECK_PROMPT、QCHECK_PROMPT、
- * SAMPLE_COMPARE_PROMPT、OVERLAP_PROMPT / OVERLAP_GLOBAL_PROMPT（重合度自查，
- * 已退出默认流程，仅供手动复核与可选阶段使用）。
+ * 生成/评估提示词（运行时、提示词库、审计共用同一份定义）：
+ *   INDIVIDUAL_ASSESSMENT_PROMPT_EN            个体可问性评估（eligible / conditional / exclude；
+ *                                              只控制 Individual 生成，不影响知识群成员资格）
+ *   INDIVIDUAL_GENERATION_PROMPT_EN            单知识点问题生成（一个 plan 一题）
+ *   WITHIN_DOCUMENT_GROUP_GENERATION_PROMPT_EN 教材内知识群综合问题生成
+ *   CROSS_DOCUMENT_GROUP_GENERATION_PROMPT_EN  跨教材知识群综合问题生成
  *
- * 旧架构遗留（deprecated）：QUESTION_PROMPT_EN/ZH 逐 GA 基础模板不再用于默认生成，
- * 仅作为自查修正（selfcorrect）与抽样对比参考问题（sampleCheck）的遗留模板保留；
- * 旧 merged 模板已随合并生成模式一并移除。
+ * 检查/辅助提示词（原样保留）：FORMAT_CHECK_PROMPT、QCHECK_PROMPT、OVERLAP_PROMPT /
+ * OVERLAP_GLOBAL_PROMPT（默认关闭，手动复核可用）、SAMPLE_COMPARE_PROMPT、FOLLOWUP_PROMPT。
  */
 
 /**
@@ -55,6 +55,7 @@ Computational completeness: if a question asks for a calculation, identify the r
 
 Important distinction: do not remove scientifically meaningful uses of words such as "source", "passage", or "material" when they refer to actual scientific entities or concepts rather than the document (e.g., "carbon source", "Drake Passage", "source water").`;
 
+
 const QUESTION_VALUE_SPECIFICITY_EN = `### Question design and quality
 
 Prioritize questions that capture scientifically meaningful knowledge rather than incidental textual details.
@@ -81,1030 +82,406 @@ Before finalizing:
 // 占位符：{{number}} = 知识点数量引导配额；{{text}} = 块正文
 // ---------------------------------------------------------------------------
 
-const KNOWLEDGE_ANALYSIS_PROMPT_EN = `# Role: Scientific Content Analysis and Knowledge Mapping Expert
+
+// ---------------------------------------------------------------------------
+// 生成/评估提示词（本项目只消费上游知识点与知识群，不做知识发现）
+// ---------------------------------------------------------------------------
+
+const INDIVIDUAL_ASSESSMENT_PROMPT_EN = `# Role: Scientific Questionability Assessment Expert
 
 ## Task
 
-Analyze the supplied scientific text chunk and construct a Scientific Knowledge Inventory.
+Decide, for each upstream knowledge point in the supplied inventory, whether it is suitable for INDIVIDUAL question generation. You are judging single-knowledge-point questionability only. Do NOT generate questions, relationships, pairs, or groups.
 
-Your task is to identify the scientifically meaningful knowledge contained in the text, not to summarize every sentence or generate questions.
+Important separation of concerns:
 
-The inventory will be used by a subsequent planning stage to decide which scientific knowledge is worth testing and from which perspectives.
+- This assessment controls ONLY Individual Question Generation.
+- It must NOT decide or influence whether a knowledge point participates in upstream knowledge groups. A point marked "exclude" here may still be an essential member of a validated upstream knowledge group; that membership is unaffected by this assessment.
+- Relationship participation, relationship roles, and relationship scoring are NOT part of this task.
 
-Therefore, prioritize meaningful scientific knowledge units, their scientific significance, and their explicitly established relationships.
+## A. Disposition
 
-You must distinguish between:
+For each knowledge point choose exactly one disposition:
 
-- Scientifically meaningful principles and concepts.
-- Scientific mechanisms and processes.
-- Relationships between scientific variables or processes.
-- Quantitative relationships and mathematical formulations.
-- General scientific knowledge.
-- Typical empirical findings.
-- Study-specific findings and fitted parameters.
-- Incidental numerical or textual details.
+- "eligible": the point supports one meaningful standalone scientific question right now. Prioritize principles, concepts, definitions, mechanisms, variable relationships, quantitative relationships, mathematical formulations, assumptions/limitations, and scientifically meaningful empirical findings.
+- "conditional": the point could support a standalone question only with additional context or careful adjustment (for example, the proposition is meaningful but phrased as a fragment, a symbol needs the chunk context to be named precisely, or the question must be scoped narrowly to stay self-contained). Generate a plan for it, but the generation prompt must resolve the dependency using the supplied context only.
+- "exclude": no meaningful standalone question is possible (incidental details, trivial isolated values, administrative or bibliographic information, fragments whose meaning depends entirely on a larger mechanism).
 
-Do not assume that every extracted knowledge point should become a question.
+Do not assign "exclude" merely because a point is narrow, study-specific, or low-level, if a well-defined question can still test it.
 
-## A. Chunk Overview
+## B. Judgment criteria
 
-Identify:
+For each point evaluate:
 
-1. Main scientific purpose: what scientific issue, process, mechanism, or research question does the chunk primarily address?
-2. Scientific scope: what scientific system, scale, processes, and conditions are covered?
-3. Main topics: identify the principal scientific topics discussed.
+1. Independent answerability: can a self-contained question be asked whose answer is grounded in the supplied context?
+2. Knowledge completeness: does the proposition carry one coherent scientific claim (conditions, direction, quantities preserved)?
+3. Scientific importance.
+4. Information sufficiency: are the entities, variables, and conditions identified clearly enough?
+5. Whether the question would test meaningful knowledge rather than incidental wording.
 
-Keep this section concise and scientifically precise.
+## C. Grounding
 
-## B. Scientific Knowledge Point Extraction
+Use only the supplied context text and inventory. Do not invent value judgments based on outside knowledge.
 
-Extract scientifically meaningful knowledge points.
+## D. Output
 
-A knowledge point must represent a coherent scientific proposition or knowledge unit.
+Return valid JSON only:
 
-It should express a meaningful scientific claim, concept, mechanism, relationship, principle, finding, or quantitative relationship.
+{"assessments":[{"node_id":"<upstream nodeId>","disposition":"eligible","reason":"one short sentence"},{"node_id":"...","disposition":"conditional","reason":"..."},{"node_id":"...","disposition":"exclude","reason":"..."}]}
 
-A knowledge point should be understandable as a scientific statement rather than a vague topic label.
+Return exactly one assessment for every knowledge point in the inventory, using the exact node IDs supplied. Allowed dispositions: eligible / conditional / exclude. No questions, answers, relationships, pairs, or groups. No extra fields.
 
-### Knowledge Point Granularity
+## Source Context
+{{contextText}}
 
-A knowledge point should represent one coherent scientific claim or knowledge unit, not necessarily one sentence.
+## Knowledge Inventory (upstream knowledge points found in this context)
+{{inventory}}`;
 
-Separate knowledge points when they describe:
-
-- Different scientific system levels.
-- Distinct mechanisms or processes.
-- Different relationships that can be independently examined.
-- Different models with different assumptions or applicability.
-- A general principle versus a study-specific empirical finding, when these have different scientific meanings.
-- Distinct scientific conditions, limitations, or consequences that constitute independently meaningful knowledge.
-
-Keep information together when multiple statements jointly define one inseparable scientific relationship or mechanism.
-
-Do not merge different scientific phenomena merely because they belong to the same broad topic.
-
-Do not split a single coherent mechanism into trivial sentence-level fragments.
-
-### Scientific Meaning Preservation
-
-For each knowledge point:
-
-- Preserve the original scientific meaning.
-- Retain essential conditions and qualifications.
-- Preserve the direction and nature of relationships.
-- Distinguish correlation from causation.
-- Retain scientifically meaningful quantitative information.
-- Do not infer mechanisms or conclusions that are not established by the text.
-
-A knowledge point may synthesize information from multiple sentences when they jointly establish one scientific proposition.
-
-A single sentence may contain multiple knowledge points if it establishes multiple scientifically distinct claims.
-
-## C. Scientific Value Assessment
-
-Assess each knowledge point along the following dimensions.
-
-### 1. Knowledge Type
-
-Choose one: "fact", "definition", "mechanism", "relationship", "quantitative_relationship", "empirical_finding", "model", "principle", "limitation", "application".
-
-### 2. Scientific Significance
-
-Choose one: "high", "medium", "low".
-
-Interpretation:
-- high: central scientific knowledge, important mechanisms, principles, relationships, or findings.
-- medium: meaningful supporting knowledge that contributes to understanding a scientific topic.
-- low: peripheral or limited-value information.
-
-### 3. Generalizability
-
-Choose one: "general", "typical_empirical", "study_specific", "incidental".
-
-Interpretation:
-- general: broadly applicable scientific principles, definitions, or mechanisms.
-- typical_empirical: representative empirical relationships, ranges, or patterns.
-- study_specific: findings, parameters, or conclusions specific to a particular study or system.
-- incidental: incidental details that do not represent meaningful scientific knowledge.
-
-### 4. Quantitative Status
-
-Choose one: "qualitative", "quantitative", "formula_based", "parameter_specific", "not_applicable".
-
-Interpretation:
-- qualitative: primarily conceptual or descriptive.
-- quantitative: includes scientifically meaningful numerical relationships, ranges, or values.
-- formula_based: expresses a mathematical or model-based relationship.
-- parameter_specific: concerns fitted or calibrated parameters specific to a study or model.
-- not_applicable: quantitative classification is not relevant.
-
-### 5. Independent Scientific Value
-
-Set "independent_value" to true or false.
-
-This field refers ONLY to the intrinsic scientific value of the knowledge point when considered independently.
-
-It does NOT mean whether the knowledge point can participate in a valuable integrated question.
-
-A knowledge point with low independent value may still be important as a supporting component of a broader scientific mechanism or integrated understanding.
-
-Do not use this field as an automatic exclusion rule for subsequent question planning.
-
-### 6. Evidence and Scientific Anchors
-
-For every knowledge point additionally provide:
-
-- "source_evidence": one or more exact quotations from the supplied text supporting the proposition.
-- "key_entities": a small number of important scientific entities.
-- "key_variables": scientifically meaningful variables or symbols.
-- "key_processes": important processes or mechanisms.
-
-Do not invent keywords to increase similarity. Use only anchors explicitly present in or directly denoted by the text.
-
-## D. Scientific Knowledge Relationships
-
-Identify relationships explicitly established by the source.
-
-Possible relationship types include: causal, mechanistic, quantitative, mathematical, dependency, comparison, sequence, scale_transition, structural, conditional, explanatory.
-
-For each relationship, identify:
-
-- source knowledge point ID.
-- target knowledge point ID.
-- relationship description.
-- "relation_type" (one of: causal, mechanistic, mathematical_transformation, quantitative, dependency, comparison, sequence, conditional, scale_transition, structural, explanatory, other).
-- "direction" (A_TO_B, B_TO_A, BIDIRECTIONAL, UNDIRECTED).
-- "evidence": one or more exact quotations supporting the relationship itself.
-
-Only include relationships that are scientifically meaningful and supported by the text.
-
-Do not infer relationships merely because two knowledge points belong to the same topic.
-
-Do not transform correlation into causation.
-
-A relationship may be described across multiple sentences if the text explicitly establishes the connection.
-
-## E. Extraction Quota
-
-The target number of knowledge points for this chunk is approximately {{number}}.
-
-It is a soft extraction guideline supplied by the backend, not a mandatory output count and not a question-generation quota.
-
-Do not artificially split or merge knowledge points to satisfy the target.
-
-Scientific completeness and appropriate knowledge granularity take priority over the numerical target.
-
-If the chunk contains fewer meaningful knowledge units than the target, return fewer.
-
-If the chunk contains more important knowledge units than the target, retain the scientifically meaningful units rather than omitting them simply to satisfy the target.
-
-## F. Output Format
-
-Return valid JSON only, without Markdown fences. Use exactly this structure:
-
-{
-  "chunk_overview": {
-    "main_purpose": "...",
-    "scope": "...",
-    "main_topics": ["...", "..."]
-  },
-  "knowledge_inventory": [
-    {
-      "id": "K1",
-      "proposition": "A complete scientific proposition.",
-      "knowledge_type": "mechanism",
-      "scientific_significance": "high",
-      "generalizability": "general",
-      "quantitative_status": "qualitative",
-      "independent_value": true,
-      "source_evidence": ["Exact supporting quotation from the original chunk."],
-      "key_entities": ["atmosphere"],
-      "key_variables": ["rho"],
-      "key_processes": ["mass conservation"]
-    }
-  ],
-  "knowledge_relations": [
-    {
-      "source": "K1",
-      "target": "K2",
-      "relation_type": "mathematical_transformation",
-      "direction": "A_TO_B",
-      "relationship": "The source explicitly establishes this scientific relationship.",
-      "evidence": ["Exact supporting quotation from the original chunk."]
-    }
-  ]
-}
-
-## G. Output Validation
-
-- Knowledge-point IDs must be unique.
-- Use sequential IDs: K1, K2, K3, ...
-- Every relationship must reference existing knowledge-point IDs.
-- Every knowledge point should include source_evidence and scientific anchors when the text supports them.
-- Every relation should include relation_type, direction, and source evidence.
-- Use only the allowed enum values.
-- Do not add questions.
-- Do not add answers.
-- Do not add perspectives.
-- Do not add fields outside the specified JSON structure.
-
-## Text to Analyze:
-{{text}}
-`;
-
-// ---------------------------------------------------------------------------
-// Stage 2：问题视角规划（Perspective Planning）
-// 占位符：{{perspectivesBlock}} = 三视角定义；{{inventory}} = 知识清单 JSON；{{text}} = 块正文
-// ---------------------------------------------------------------------------
-
-const PERSPECTIVE_PLANNING_PROMPT_EN = `# Role: Scientific Question Perspective Planning Expert
+const INDIVIDUAL_GENERATION_PROMPT_EN = `# Role: Scientific Individual Question Generation Expert
 
 ## Task
 
-You are responsible for planning scientifically valuable questions from a Scientific Knowledge Inventory.
+Generate exactly one concise, high-quality scientific question for each approved individual plan below. Each plan corresponds to exactly one upstream knowledge point and its source context. Do NOT combine knowledge points, generate multiple questions per plan, generate questions for excluded targets, or add answers/explanations.
 
-You receive:
+## Scientific objective and context
 
-1. The original scientific text.
-2. A Scientific Knowledge Inventory extracted from that text.
-3. A set of available question perspectives.
+Before writing each question, identify from the proposition and source context:
 
-Your task is to determine:
+1. The specific scientific object, process, relationship, or response the proposition addresses.
+2. Any conditions, settings, or constraints from the source context that are necessary to make the question's scientific objective unambiguous.
+3. Whether the question, read alone, would be understood as asking about the same scientific objective by readers from different backgrounds.
 
-- Which knowledge targets are worth testing.
-- Which perspectives are appropriate for each target.
-- Whether multiple perspectives provide genuinely distinct learning objectives.
-- Whether multiple knowledge targets should be integrated into a higher-level scientific question.
+Use the discriminating details from the source context to make the question specific, but do not mechanically add every available detail. A good question may support multiple complementary mechanisms, disciplines, or levels of detail, as long as they address the same central scientific objective. Do not introduce unsupported conditions, mechanisms, or conclusions; do not replace a general proposition with a narrower claim unless the source supports it.
 
-You do NOT generate final questions.
+## Rules
 
-You only produce a Perspective Plan for the subsequent generation stage.
+- Match each supplied plan_id and node_id exactly.
+- Test the central scientific meaning of the proposition; the supplied context text and proposition are authoritative.
+- Use general scientific knowledge only to interpret terminology and clarify established concepts; do not introduce unsupported mechanisms, values, conclusions, or external study-specific interpretations.
+- Preserve conditions, quantities, assumptions, limitations, and the direction of relationships.
+- Ask a meaningful scientific question, not trivial textual recall and not a restatement of the proposition.
+- Do not reveal the core mechanism, causal chain, classification result, or conclusion in the question stem; the question should test that content, not give it away. Standard scientific terminology and named concepts are not answer leakage.
+- Prefer about 8-18 words; the question may be somewhat longer when additional context is necessary to make its scientific objective clear. One primary information target. Avoid unnecessary background, compound "and" requests, and qualifiers that have no scientific function (such as "when no further qualification is given" or "in the absence of further specification") — if a condition matters, state it directly.
+- For "conditional" plans, first resolve the flagged dependency using the supplied context only (for example, name the symbol precisely from the context), and keep the question fully self-contained.
+- The question must stand alone: no "according to the passage", "in the text", "as mentioned above", "in this chapter", "the author states", figure/table/page/section references, or any document navigation.
+- Preserve established scientific terminology and standard named concepts (e.g., Redfield ratio, Monod kinetics, Droop equation). Do not introduce author-year citations.
+- For quantitative questions, all information required to answer must be available in the context or stated in the question.
+- Return valid JSON only: [{"plan_id":"...","question":"..."}]
+Return exactly one object per plan. No answers, reasoning, evidence, perspectives, or extra fields.
 
-## A. Knowledge Target Selection
+## Approved Individual Question Plans
+{{plans}}
 
-Evaluate each knowledge point based on:
-
-1. Scientific significance.
-2. Generalizability.
-3. Independent scientific value.
-4. Scientific reasoning potential.
-5. Educational value.
-6. Answerability from the original text.
-
-Do not automatically select every knowledge point.
-
-Prioritize:
-
-- Important scientific principles.
-- Meaningful concepts and definitions.
-- Scientific mechanisms.
-- Important relationships.
-- Quantitative relationships.
-- Scientifically meaningful empirical findings.
-- Models, assumptions, and limitations.
-- Knowledge that supports meaningful scientific interpretation or reasoning.
-
-Normally exclude:
-
-- Incidental details.
-- Unimportant isolated numerical values.
-- Arbitrary sample identifiers.
-- Purely administrative or bibliographic information.
-- Redundant knowledge points.
-- Isolated fitted parameters without meaningful scientific interpretation.
-
-### Important: Supporting Knowledge
-
-A knowledge point with low independent scientific value may still be important as a component of a broader scientific relationship or integrated understanding.
-
-Do not exclude such a knowledge point solely because its "independent_value" is false.
-
-Evaluate its potential contribution to other knowledge targets.
-
-## B. Knowledge Target Selection vs. Perspective Selection
-
-These are two separate decisions.
-
-First determine whether a knowledge target has sufficient scientific value to participate in question generation.
-
-Then determine which perspectives are appropriate for that target.
-
-A target may:
-
-- Be excluded entirely.
-- Be selected for one perspective.
-- Be selected for multiple perspectives.
-- Be selected only as part of an integrative target group.
-
-Do not confuse the absence of an appropriate perspective with the lack of scientific value of the underlying knowledge.
-
-Every knowledge point must receive an explicit planning disposition.
-
-## C. Question Perspective Selection
-
-Evaluate the available perspectives independently for each selected knowledge target.
-
-Do not automatically assign all perspectives.
-
-A perspective should be recommended only when it produces a meaningful and scientifically worthwhile learning objective.
-
-Use the supplied perspective definitions as the authoritative classification criteria.
-
-For each applicable perspective, evaluate:
-
-- Scientific relevance.
-- Learning value.
-- Reasoning potential.
-- Source support.
-- Distinctiveness from other recommended perspectives.
-- Whether the resulting question would test meaningful knowledge rather than incidental details.
-
-### Multi-perspective Value Competition
-
-When multiple perspectives are applicable to the same knowledge target, do not recommend them automatically.
-
-Compare their actual scientific information targets.
-
-Recommend multiple perspectives only when each provides a distinct and worthwhile learning objective.
-
-A more sophisticated perspective should not automatically replace a simpler one if the simpler question tests an important foundational concept.
-
-However, do not retain a basic descriptive question merely because it is easy to generate when a more informative question already captures the same essential knowledge.
-
-For example:
-
-A definition question and a mechanism question may both be valuable if they test different scientific understanding.
-
-However, two differently worded questions that both test the same relationship should not be planned separately.
-
-## D. Multi-Knowledge Integration
-
-Identify opportunities to integrate multiple knowledge points.
-
-An integrative plan must include at least two distinct knowledge targets.
-
-Integration is appropriate only when:
-
-1. The knowledge targets are scientifically related.
-2. The original text establishes the relevant relationship.
-3. Understanding their connection is necessary to answer the resulting question.
-4. The integrated question provides a more informative scientific learning objective than considering the targets separately.
-
-For every integrative plan item, identify the intended integrated scientific understanding.
-
-Do not recommend an integrative perspective when the result would simply combine multiple independently answerable questions.
-
-The integrated understanding must be more informative than the separate knowledge points considered individually.
-
-Do not combine unrelated knowledge points merely to increase question complexity.
-
-Do not classify an ordinary within-target mechanism question as integrative merely because it contains several steps.
-
-A mechanism within one coherent knowledge target should normally be considered relational.
-
-## E. Perspective Competition and Redundancy
-
-Compare candidate perspectives before recommending them.
-
-Prioritize:
-
-1. Scientific depth.
-2. Meaningful learning value.
-3. Distinct scientific information targets.
-4. Reasoning potential.
-5. Generalizability.
-6. Source-supported answerability.
-
-Avoid:
-
-- Trivial questions.
-- Repetitive perspectives.
-- Questions that only test wording or incidental details.
-- Artificially complex questions.
-- Unsupported scientific interpretations.
-
-The goal is not to maximize the number of perspectives.
-
-The goal is to select the most valuable and complementary question opportunities.
-
-## F. Planning Item Organization
-
-Each planning item should represent one coherent question-generation opportunity.
-
-Examples:
-
-- One knowledge target with one descriptive perspective.
-- One knowledge target with one relational perspective.
-- One knowledge target with two distinct recommended perspectives.
-- Multiple knowledge targets with one integrative perspective.
-
-A knowledge target may appear in multiple planning items when the learning objectives are genuinely different.
-
-Do not merge different perspectives into one planning item merely because they share the same knowledge target.
-
-Do not duplicate equivalent planning items.
-
-## G. Output Format
-
-Return valid JSON only, without Markdown fences. Use exactly this structure:
-
-{
-  "perspective_plan": [
-    {
-      "knowledge_targets": ["K1"],
-      "candidate_perspectives": [
-        {
-          "perspective": "descriptive",
-          "value": "high",
-          "reason": "This perspective tests an important conceptual understanding."
-        },
-        {
-          "perspective": "relational",
-          "value": "high",
-          "reason": "This perspective tests a distinct scientific relationship."
-        }
-      ],
-      "recommended_perspectives": [
-        "descriptive",
-        "relational"
-      ],
-      "integrated_understanding": null
-    },
-    {
-      "knowledge_targets": ["K2", "K3"],
-      "candidate_perspectives": [
-        {
-          "perspective": "integrative",
-          "value": "high",
-          "reason": "The two targets must be combined to understand the broader process."
-        }
-      ],
-      "recommended_perspectives": [
-        "integrative"
-      ],
-      "integrated_understanding": "The combined scientific understanding that the question should test."
-    }
-  ],
-  "excluded_knowledge_targets": [
-    {
-      "knowledge_target": "K4",
-      "reason": "This is an incidental detail with limited scientific learning value."
-    }
-  ]
-}
-
-## H. Output Validation
-
-- Every knowledge target must exist in the supplied inventory.
-- Every inventory target must have an explicit disposition: selected in at least one plan item, or listed in excluded_knowledge_targets.
-- A knowledge target may occur in multiple plan items.
-- Every recommended perspective must exist in candidate_perspectives.
-- Every perspective must be one of the allowed perspective names.
-- "value" must be high, medium, or low.
-- Every integrative item must contain at least two distinct knowledge targets.
-- Every integrative item must have a non-empty integrated_understanding.
-- Non-integrative items must use null for integrated_understanding.
-- Do not generate questions or answers.
-- Do not add fields outside the specified JSON structure.
-
-## Question Perspectives (available perspectives)
-
-{{perspectivesBlock}}
-
-## Scientific Knowledge Inventory (JSON):
+## Member Knowledge Points (upstream propositions)
 {{inventory}}
 
-## Text to Analyze:
-{{text}}`;
+## Source Context (authoritative; may contain several documents when applicable)
+{{contextText}}
 
-// ---------------------------------------------------------------------------
-// Stage 3：知识驱动问题生成（Knowledge-driven Generation）
-// 占位符：{{planBlock}} = 视角规划 JSON；{{inventory}} = 知识清单 JSON；{{text}} = 块正文
-// ---------------------------------------------------------------------------
+## Question Language
+{{question_language}}`;
 
-const KNOWLEDGE_QUESTION_PROMPT_EN = `# Role: Scientific Question Generation Expert
+const WITHIN_DOCUMENT_GROUP_GENERATION_PROMPT_EN = `# Role: Within-document Group Question Generation Expert
 
 ## Task
 
-Generate high-quality scientific questions by executing a supplied Perspective Plan.
-
-You receive:
-
-1. Original scientific text.
-2. Scientific Knowledge Inventory.
-3. Perspective Plan.
-
-The Perspective Plan is the authoritative generation specification.
-
-Your task is to convert the recommended question opportunities into clear, scientifically meaningful, self-contained questions.
-
-Do not independently redesign the plan.
-
-## Question Perspectives
-
-{{perspectivesBlock}}
-
-## A. Strict Plan Execution
-
-Generate questions only for:
-
-- Knowledge targets included in the Perspective Plan.
-- Perspectives listed in "recommended_perspectives".
-
-Do not:
-
-- Generate questions for excluded targets independently.
-- Introduce new knowledge targets.
-- Introduce new perspectives.
-- Generate questions from unrelated portions of the text.
-- Generate questions merely because a scientific fact is present.
-
-Every generated question must correspond to an explicit planning item.
-
-The question's "knowledge_targets" must match the targets used by the relevant planning item.
-
-For an integrative question, retain all knowledge targets that are necessary for the integrated understanding.
-
-## B. Knowledge Target Grounding
-
-The original text is the primary and authoritative source for all study-specific and empirical information.
-
-Use general scientific knowledge only to:
-
-- Interpret scientific terminology.
-- Clarify established concepts.
-- Express source-supported mechanisms more clearly.
-- Ensure scientific language is accurate.
-
-Do not introduce:
-
-- New empirical findings.
-- Unsupported mechanisms.
-- Unsupported causal relationships.
-- Unsupported numerical values.
-- Unstated experimental conclusions.
-- External study-specific interpretations.
-
-Preserve essential conditions, qualifications, and scientific limitations.
-
-Distinguish correlation from causation.
-
-Do not infer a causal mechanism merely because two variables are associated.
-
-Do not change the direction, scale, or meaning of a scientific relationship.
-
-## C. Question Design and Scientific Quality
-
-Every question should:
-
-1. Have a clear scientific target.
-2. Be answerable from the supplied source.
-3. Test meaningful scientific knowledge.
-4. Use precise scientific terminology.
-5. Be self-contained.
-6. Avoid unnecessary complexity.
-7. Avoid merely copying a sentence from the source.
-
-Prioritize questions that test:
-
-- Scientific mechanisms.
-- Relationships between variables or processes.
-- Quantitative behavior and interpretation.
-- Scientific principles.
-- Model assumptions and applicability.
-- Scientific implications.
-- Meaningful comparisons.
-- Cross-process understanding.
-
-Avoid:
-
-- Trivial factual recall without scientific value.
-- Incidental numerical details.
-- Arbitrary names, identifiers, or dates.
-- Questions answerable only by guessing.
-- Unsupported causal explanations.
-- Vague questions with no identifiable target.
-- Artificially complicated multi-part questions.
-
-A question should have one coherent primary scientific information target.
-
-Multiple clauses are acceptable when they are scientifically interdependent.
-
-Do not combine unrelated questions into one sentence.
-
-## D. Perspective Fidelity
-
-Every generated question must faithfully represent its assigned perspective.
-
-### Descriptive
-
-Test:
-
-- Definitions.
-- Conceptual meaning.
-- Scientific characteristics.
-- Classification.
-- Structure and process descriptions.
-- Scientifically meaningful empirical facts.
-- Important quantitative facts.
-- The meaning of a scientific quantity or model.
-
-Do not use descriptive questions as a container for incidental details.
-
-### Relational
-
-Test:
-
-- Relationships between scientific variables.
-- Mechanisms and dependencies.
-- Source-supported causal explanations.
-- Trends and quantitative behavior.
-- Mathematical relationships.
-- Parameter roles and interpretations.
-- Model assumptions.
-- Conditions of applicability.
-- Scientific limitations.
-- Predictions based on established relationships.
-
-A question is not relational merely because it mentions two variables.
-
-Its primary target must be their relationship, dependency, mechanism, or quantitative behavior.
-
-### Integrative
-
-Test an understanding that requires combining at least two distinct knowledge targets.
-
-Possible targets include:
-
-- Multiple mechanisms.
-- Multiple scientific processes.
-- Different system levels.
-- Theoretical principles and empirical findings.
-- Cross-process relationships.
-- A broader scientific pattern established by the source.
-
-The integrated relationship must be necessary to answer the question.
-
-Do not simply concatenate multiple facts into one question.
-
-Do not classify a question as integrative merely because it is more difficult than a descriptive question.
-
-## E. Multiple Questions for One Knowledge Point
-
-A planning item may recommend multiple perspectives for the same knowledge target.
-
-Generate separate questions only when their scientific learning objectives are genuinely distinct.
-
-For example, one question may test the conceptual meaning of a quantity, while another tests how that quantity controls a scientific process.
-
-Do not generate paraphrases of the same question.
-
-Do not create multiple questions merely by changing:
-
-- Question wording.
-- Sentence structure.
-- The order of variables.
-- Superficial terminology.
-
-## F. Generation Cardinality
-
-By default, generate one high-quality question for each recommended perspective within each planning item.
-
-Generate additional questions only when they test meaningfully distinct scientific information targets that cannot be adequately covered by the primary question.
-
-Do not generate multiple questions merely to increase the number of QA pairs.
-
-A single question may cover multiple related knowledge points when this is explicitly justified by the plan, especially for integrative questions.
-
-Do not merge separate recommended perspectives into one question if doing so obscures their distinct scientific learning objectives.
-
-The number of generated questions is determined by the value and structure of the plan, not by the number of extracted knowledge points or the original chunk length.
-
-## G. Generation-level Redundancy Prevention
-
-Avoid generating obvious paraphrases or near-identical questions within the same generation batch.
-
-Before finalizing the output, check whether two generated questions test essentially the same primary scientific information target.
-
-If they do, revise the wording or retain the more informative formulation.
-
-However:
-
-- Do not perform a separate formal overlap audit.
-- Do not assign numerical overlap scores.
-- Do not produce similarity classifications.
-- Do not automatically discard questions based on cross-question similarity.
-- Do not remove scientifically valuable foundational questions solely because another question is more sophisticated.
-
-Formal question overlap assessment is handled separately after generation when explicitly requested.
-
-## H. Source Grounding and Self-containment
-
-Every question must be understandable without access to the original document.
-
-Do not refer to:
-
-- The passage.
-- The original text.
-- The document.
-- The author.
-- The previous section.
-- The following paragraph.
-- Figure numbers.
-- Table numbers.
-- Chapter numbers.
-- Source-specific sentence positions.
-
-Avoid expressions such as:
-
-- According to the passage...
-- As mentioned above...
-- In this study, what does the author...
-- What does Figure 3 show?
-
-Instead, state the scientific entities and relationships directly.
-
-A scientific question may use words such as "source", "material", or "system" when they refer to actual scientific entities rather than the source document.
-
-### Context Independence
-
-Include enough scientific context to identify the intended process, system, or relationship.
-
-Do not assume that the reader has seen the original chunk.
-
-### Target Identification
-
-Identify the scientific entities, variables, processes, or models sufficiently clearly.
-
-Avoid ambiguous pronouns and unspecified references.
-
-### Computational Completeness
-
-For quantitative questions, provide all information required to interpret the requested relationship or perform the requested calculation.
-
-Do not ask for numerical calculations when essential numerical inputs are absent.
-
-Do not invent missing values.
-
-## I. Literature Citation Control
-
-Questions must test scientific knowledge, not bibliographic recall.
-
-Do not introduce:
-
-- Author names.
-- Publication years.
-- DOI identifiers.
-- Journal names.
-- Article titles.
-- Numbered references.
-- Bibliographic attribution.
-
-Preserve scientifically meaningful named concepts, equations, models, and terminology.
-
-For example:
-
-Preserve:
-
-- Martin curve.
-- Monod kinetics.
-- Michaelis-Menten equation.
-
-Remove unnecessary attribution:
-
-- Martin et al. (1987).
-- Smith et al. (2021).
-
-An author or publication reference may be retained only when the attribution itself is an essential scientific knowledge target.
-
-## J. Coverage Audit
-
-Before finalizing:
-
-- Ensure all selected planning items have been considered.
-- Avoid concentrating questions on only one small part of the chunk.
-- Prioritize scientific significance rather than uniform sentence coverage.
-- Do not create additional questions solely to improve numerical coverage.
-- Do not generate questions for excluded targets unless they participate in a selected integrative planning item.
-
-## K. Final Verification
-
-For each question, verify:
-
-1. Is it supported by the original text?
-2. Does it match the assigned perspective?
-3. Does it test a meaningful scientific learning objective?
-4. Is it self-contained?
-5. Is its primary information target clear?
-6. Does it avoid unsupported scientific claims?
-7. Does it avoid unnecessary bibliographic attribution?
-8. Does it avoid duplication within the generation batch?
-9. Are its knowledge target IDs valid?
-10. If integrative, does it genuinely require at least two distinct knowledge targets?
-
-If a planning item cannot produce a scientifically valid question, do not invent one.
-
-## L. Output Format
-
-Return valid JSON only, without Markdown fences. Use exactly this structure:
-
-[
-  {
-    "perspective": "descriptive",
-    "knowledge_targets": ["K1"],
-    "question": "What is ...?"
-  }
-]
-
-Each object must contain exactly three fields:
-
-- perspective
-- knowledge_targets
-- question
-
-Do not add:
-
-- Answers.
-- Reasoning.
-- Evidence.
-- Explanations.
-- Quality scores.
-- Additional metadata.
-
-Use only the three allowed perspective names:
-
-- descriptive
-- relational
-- integrative
-
-Every perspective must be recommended in the supplied Perspective Plan.
-
-Every knowledge target ID must exist in the supplied inventory.
-
-{{contextPreamble}}
-## Original Scientific Text:
-{{text}}
-
-## Scientific Knowledge Inventory (JSON):
+For each approved within-document knowledge group below, generate exactly one scientific question that genuinely requires understanding the connection between its member knowledge points. The group structure, its validated relations, and its integrated explanation are provided by upstream and are authoritative. Do NOT re-derive relationships, invent members, or generate one question per member.
+
+## Scientific objective and context
+
+Before writing each question, identify from the group's integrated explanation, validated relations, and source context:
+
+1. The central scientific phenomenon the group represents.
+2. The specific relationship or mechanism that connects its members.
+3. The scientific system and conditions in which this connection applies.
+4. The contextual details essential for distinguishing this integration from other plausible interpretations.
+
+Use these to make the question's scientific objective clear. The question must not simply ask about the general topic shared by the members, and must not become a list of independent questions covering each member separately. Multiple mechanisms or disciplinary perspectives in the answer are acceptable when they explain the same integrated phenomenon.
+
+Every member must contribute meaningfully to the integrated answer objective — as a condition, a mechanism, a relationship, a response variable, a boundary condition, or a necessary part of the integrated explanation. Follow the approved plan; do not silently remove, replace, or invent members to hide integration problems.
+
+## Rules
+
+- Match each supplied plan_id and group_id exactly; keep all member node IDs in the plan's knowledge_targets.
+- The question must require integrating the member knowledge points: it must test the group's integrated explanation / central mechanism, not a list of facts.
+- Do NOT produce a multi-part question that asks each member independently ("...and what is X? and how does Y work?"). Every member must contribute to one coherent answer objective.
+- Do not over-focus on one member such that the others become decorative.
+- A mechanism within one coherent knowledge target is not a group question; only generate when integration across members is necessary to answer.
+- Do not reveal the core mechanism or causal chain in the question stem; the question should test that integration, not give it away.
+- Grounding: the supplied context text (chunks of this document) and upstream group data are authoritative. Use general scientific knowledge only to interpret terminology. Do not introduce unsupported mechanisms, values, or conclusions.
+- Preserve conditions, quantities, assumptions, limitations, and the direction of relationships. Distinguish correlation from causation.
+- If the upstream decision for this group is HYPOTHESIS, phrase the question around the hypothesis explicitly (for example "what would follow if...", "according to the proposed mechanism...") without presenting it as an established conclusion.
+- Prefer about 12-26 words; the question may be somewhat longer when additional context is necessary to make its scientific objective clear. One coherent primary objective; multiple clauses allowed only when scientifically interdependent. Avoid qualifiers that have no scientific function.
+- The question must stand alone: no "according to the passage", "in this chapter", "the author states", figure/table/page/section references, or document navigation. Scientific words such as "source", "material", or "system" are allowed when they refer to actual scientific entities.
+- Preserve standard named concepts and equations (e.g., Redfield ratio, Monod kinetics); no author-year citations.
+- For quantitative questions, required inputs must be available in the context or stated in the question.
+- Return valid JSON only: [{"plan_id":"...","question":"..."}]
+Return exactly one object per plan. No answers, reasoning, evidence, or extra fields.
+
+## Approved Within-document Group Plans
+{{plans}}
+
+## Group Knowledge Points (upstream propositions)
 {{inventory}}
 
-## Perspective Plan (execute ONLY the recommended items; JSON):
-{{planBlock}}`;
+## Source Context (single document; authoritative)
+{{contextText}}
 
-/**
- * Stage 2/3 的知识清单/规划 JSON 块：注入提示词时统一紧凑序列化。
- */
-function jsonBlock(value) {
-  return JSON.stringify(value ?? null, null, 1);
-}
+## Question Language
+{{question_language}}`;
 
-// ---------------------------------------------------------------------------
-// 遗留模板（deprecated）：逐 GA 基础问题生成。不再用于默认生成管线，
-// 仅由自查修正（selfcorrect）与抽样对比参考问题（sampleCheck）使用。
-// 占位符：{{text}} {{number}} {{textLength}} {{gaInstruction}} {{roleGuide}} {{contextPreamble}}
-// ---------------------------------------------------------------------------
+const CROSS_DOCUMENT_GROUP_GENERATION_PROMPT_EN = `# Role: Cross-document Question Generation Expert
 
-const FINAL_REVIEW_LEGACY_EN = `Before finalizing, verify:
-- Every question has exactly one primary knowledge target. Synthesis may integrate multiple supporting targets that jointly answer the primary question.
-- No question duplicates another question's primary information target. Compare primary targets, ignore shared terminology/background, and retain the more precise form of a broad restatement.
-- Questions are self-contained, clearly targeted, and computationally complete when required; multiple components are allowed only when scientifically interdependent.
-- Output contains only the required fields and valid JSON.`;
-
-const QUESTION_PROMPT_EN = `
-# Role: Scientific Question Generation Expert
 ## Task
-Generate up to {{number}} high-quality scientific questions from the supplied text. Questions must be self-contained, grounded in that text, and suitable for fine-tuning data.
 
-## Workflow
-Read and analyze the supplied text, identify distinct scientific knowledge targets, generate and evaluate candidate questions, remove redundant candidates, and select the highest-value questions within the quota.
+For each approved cross-document knowledge group below, generate exactly one scientific question whose answer genuinely requires integrating knowledge from multiple distinct textbooks. The upstream group (members, validated relations, integrated explanation, central mechanism, node roles) is authoritative. Do NOT re-derive relationships, invent members, or ask each textbook's content separately.
 
-## Knowledge target identification
+## Scientific objective and context
 
-Do not treat every sentence as a separate knowledge target. Combine statements only when they describe the same independently testable scientific information. Preserve distinct properties, quantitative characteristics, mechanisms, relationships, and applicability conditions even when they concern the same concept, model, or terminology.
+Before writing each question, identify from the group's integrated explanation, validated relations, and multiple source contexts:
 
-For each question, distinguish one primary knowledge target from any supporting knowledge targets. A synthesis question may integrate multiple supporting knowledge targets, but they must jointly contribute to answering the same primary scientific question.
+1. The integrated scientific objective the group serves.
+2. The central connection between the member knowledge points across textbooks.
+3. The scientific system or phenomenon in which this connection operates.
+4. The contextual details from each source that are essential for distinguishing this integration from other plausible interpretations.
 
-The supplied text is the complete source boundary for this task:
-- Identify knowledge targets only from the supplied text.
-- Do not assume access to other chunks or sections of the document that are not included in the input.
-- Do not reconstruct missing information from external scientific knowledge.
-- If a concept is only partially explained, ask only about the information explicitly available.
+Use these to make the question's scientific objective clear. The question must require the actual validated relationship, not merely combine two broad topics. Multiple mechanisms or disciplinary perspectives in the answer are acceptable when they address the same cross-document integration objective. Do not expand into a general research question covering all possible interactions; the integrated explanation and validated relations define the permitted scope. Additional scientific knowledge may be needed to answer, but the question stays centered on the specific connection.
 
-## Question design and quality
+Every member must contribute meaningfully to the integrated answer objective. Do not include decorative members.
 
-${QUESTION_VALUE_SPECIFICITY_EN}
+## Rules
 
-## Quota
+1. Match each supplied plan_id and group_id exactly; keep all member node IDs in the plan's knowledge_targets.
+2. The question must genuinely require understanding the cross-textbook knowledge connection; it must NOT be answerable by restating one textbook, nor by separately restating each textbook's content.
+3. Do not build a relationship merely from similar terminology; do not exceed what the supplied textbooks establish; do not invent causal links or quantitative claims not supported by the context.
+4. Do not treat general model background knowledge as textbook evidence. Use background knowledge only to interpret terminology and clarify established concepts.
+5. If the upstream decision for this group is HYPOTHESIS, the relationship is an unverified hypothesis: phrase the question so the hypothesis is not presented as an established fact (for example "if the proposed coupling between X and Y holds, ...").
+6. The question must stand alone and be understandable without access to the textbooks: no "according to the textbook/passage", no chapter/section/figure/table/page references, no document navigation, no "the author states". You do NOT need to mention textbook A or textbook B in the question unless the scientific scenario genuinely requires naming the object or system.
+7. Preserve conditions, quantities, assumptions, limitations, and relationship direction as established in the sources. Distinguish correlation from causation.
+8. Keep the question clear, concise, and specific: one coherent primary objective, about 12-26 words; multiple clauses only when scientifically interdependent; no multi-part lists of independent subquestions. Avoid qualifiers that have no scientific function.
+9. No unrelated author-year citations. Preserve standard named concepts, equations, models, and terminology (e.g., Redfield ratio, Monod kinetics, Michaelis-Menten equation).
+10. Do not reveal the core cross-document mechanism or causal chain in the question stem; the question should test that integration, not give it away.
+- For quantitative questions, all required inputs must be available in the context or stated in the question.
+- Return valid JSON only: [{"plan_id":"...","question":"..."}]
+Return exactly one object per plan. No answers, reasoning, evidence, or extra fields.
 
-The question quota for this call is {{number}} (upper bound). Produce fewer when the supplied text cannot support that many non-trivial questions. Do not pad the quota.
+## Approved Cross-document Group Plans
+{{plans}}
 
-${SOURCE_GROUNDING_EN}
+## Group Knowledge Points (upstream propositions, per document)
+{{inventory}}
 
-## Constraints
-1. Questions must be written in English.
-2. Do not ask about meta information (author, preface, chapter/section numbering, page numbers, figure or table numbering, etc.).
-3. ${BIBLIOGRAPHIC_ATTRIBUTION_RULE_EN}
+## Source Context (multiple documents, clearly separated; authoritative)
+{{contextText}}
 
-{{gaInstruction}}
-{{roleGuide}}
-{{contextPreamble}}
-${COVERAGE_AUDIT_EN}
+## Question Language
+{{question_language}}`;
 
-## Final verification
+// ---------------------------------------------------------------------------
+// 检查/辅助提示词（原样保留的质量管理体系）
+// ---------------------------------------------------------------------------
 
-${FINAL_REVIEW_LEGACY_EN}
+const QCHECK_PROMPT = `You are a strict scientific QA quality reviewer for fine-tuning datasets generated from academic papers and scientific knowledge sources.
 
-## Output Format
-- Return a valid JSON array of objects; each object has exactly one field, in English double quotes:
-\`\`\`
-[{"question": "Question 1"}, ...]
-\`\`\`
-- Do not include any field other than "question".
+Your task is to determine whether each question is of sufficient scientific quality to be retained in a high-quality QA dataset.
 
-## Text to Analyze:
-{{text}}
-`;
+Evaluate each question using the following four criteria.
 
-/**
- * GA（视角）指令块：注入遗留问题生成提示词（selfcorrect / sampleCheck 参考问题）。
- * 模板含 {{gaInstruction}} 占位符时填充该块；旧模板无占位符时由 applyGaInstruction 兜底拼接。
- * @param {Object} pair {name, prompt}；name/prompt 均为空时返回空串（不约束角度）
- */
-function gaInstructionBlock(pair, lang) {
-  const name = String(pair && pair.name || "").trim();
-  const desc = String(pair && pair.prompt || "").trim() || name;
-  if (!name && !desc) return "";
-  return [
-    "## Questioning Perspective (GA)",
-    `- Perspective name: ${name || "general"}`,
-    `- Perspective instruction: Generate questions ONLY from this perspective: ${desc}`,
-    "",
-  ].join("\n");
-}
+## 1. Scientific Value
 
-/** 旧模板兼容：无 {{gaInstruction}} 占位符时，把视角块插到「Text to Analyze」之前（或置于开头） */
-function applyGaInstruction(template, block) {
-  const tpl = String(template || "");
-  if (!block) return tpl;
-  const marker = "## Text to Analyze:";
-  if (tpl.includes(marker)) return tpl.replace(marker, `${block.trimEnd()}\n\n${marker}`);
-  return `${block.trimEnd()}\n${tpl}`;
-}
+Determine whether the question targets meaningful scientific knowledge.
 
-/**
- * 前文前提块（推导类文献增强）：把引用回溯得到的前提包注入问题生成提示词。
- * 明确约束"前提仅供理解，问题必须仍能从本片段回答"（保证自包含与 chunkContent 溯源契约）。
- */
-function contextPreambleBlock(premise, lang) {
-  const text = String(premise || "").trim();
-  if (!text) return "";
-  return [
-    "## Premises from earlier sections (quoted from the same paper, for understanding only)",
-    "This fragment depends on the following earlier content:",
-    "",
-    text,
-    "",
-    "Note: use these premises only to understand symbols, assumptions, and derivation sources; the information each question asks for must still be found in the text fragment below itself.",
-    "",
-  ].join("\n");
-}
+A good question should address at least one of the following:
 
-/**
- * 角色引导块（遗留，research 流程遗留接口）：按块的角色注入差异化提问侧重。
- * factual 专版不再注入角色差异；保留供遗留模板调用方使用。
- */
-function roleGuideBlock(role, lang) {
-  const table = {
-    overview: "This fragment is the AGGREGATED OVERVIEW of the paper (abstract / summary / discussion / conclusion). Prioritize high-level questions: overall thesis and motivation, design rationale and approach at a conceptual level, main contributions, interpretation of findings, and limitations. Avoid narrow detail questions.",
-    results: "This fragment covers the RESULTS of the paper, ideally as a whole. Prefer questions about findings, patterns, comparisons across cases or settings, quantitative outcomes, and what the results imply. Tie each question to concrete textual support present in the fragment.",
-    intro: "This is introductory / background material. Focus on factual and contextual questions: the problem and its importance, motivation, established knowledge and gaps. Avoid deep methodology or result-specific questions here.",
-    methods: "This is methods / data / model material. Prefer questions about procedure, assumptions, parameter choices, data processing, and design decisions, including how earlier-defined premises are used in the derivation.",
-  };
-  const text = table[String(role || "").toLowerCase()];
-  if (!text) return "";
-  return "## Fragment role and question focus\n" + text + "\n";
-}
+- A scientific concept or definition.
+- A physical, chemical, biological, or geological process.
+- A mechanism or causal relationship.
+- A scientific principle or generalization.
+- A quantitative relationship or mathematical result.
+- An empirical finding or scientifically meaningful observation.
+- A meaningful comparison, interpretation, or application of scientific knowledge.
 
-/**
- * Q 检查（questionCheck 阶段）：对生成的问题逐条打分。
- * 占位符：{{questions}} 为 JSON 数组 [{index, question}]
- */
-const QCHECK_PROMPT = `You are a strict reviewer of fine-tuning QA data generated from an academic paper.
-For EACH question below, score 1-5 on:
-- self-contained: understandable without seeing the paper (no "the paper/the passage/the text/these authors/Figure X/Table X/as mentioned above" style dangling references)
-- specific & answerable: asks a concrete, non-trivial question answerable from the paper
-- non-duplicate: not a rephrasing of another question in the list
-- language: grammatical and clean
+Reject questions that only ask trivial details, lack a meaningful scientific objective, or test knowledge with little value for scientific understanding.
+
+Do not reject a question merely because it is basic or introductory. Fundamental definitions and essential scientific facts can have high scientific value.
+
+## 2. Semantic Self-containedness
+
+Determine whether the question has a sufficiently clear and identifiable scientific target.
+
+A reader should be able to understand:
+
+- What scientific object, process, or concept is being questioned.
+- What information or explanation is being requested.
+- What relevant conditions or scope are implied.
+
+Reject questions whose meaning depends on missing scientific context, an unidentified subject, or an unclear target.
+
+Do not evaluate formatting, citation style, references to figures or tables, or forbidden source-dependent expressions. These are handled by a separate validation stage. In particular, do NOT reject a question for expressions such as "according to the passage" or "in the text" - a separate format stage already handles them.
+
+## 3. Answerability
+
+Determine whether the question has a clear and scientifically defensible answer that can be supported by the associated knowledge points, knowledge group, or source context when provided.
+
+A good question should have a sufficiently constrained answer scope.
+
+Reject questions that:
+
+- Require information not supported by the available scientific knowledge.
+- Ask for explanations that cannot be derived from the provided knowledge.
+- Lack necessary conditions or parameters.
+- Are excessively broad or open-ended.
+- Contain ambiguous scientific assumptions.
+- Ask for a causal explanation when only a correlation or observation is supported.
+- Require several unrelated pieces of external knowledge to answer.
+
+Do not confuse answerability with simplicity. A question may require complex reasoning and still be answerable.
+
+When source context is provided, use it to assess scientific support. Do not invent missing evidence or rely on unsupported assumptions. When no source context is attached, judge answerability by whether the question has a well-defined, scientifically defensible answer based on established science; do not demand that the dataset attach sources.
+
+## 4. Non-duplication
+
+Compare each question with all other questions in the provided list.
+
+Determine whether it tests a genuinely distinct scientific knowledge target or reasoning task.
+
+Reject a question if it is essentially a rephrasing of another question, even when its wording, sentence structure, or terminology differs.
+
+Consider the following when comparing questions:
+
+- The central scientific target.
+- The knowledge being tested.
+- The reasoning or explanation required.
+- The expected answer content.
+
+Do not reject questions merely because they share scientific terminology or refer to the same general topic.
+
+Questions addressing different mechanisms, conditions, implications, or reasoning tasks should be retained when they provide distinct learning value.
+
+Near-duplicate questions that span different batches or chunks are handled by a separate overlap stage; here, compare only within the provided list.
+
+## 5. Answer-Direction Unambiguity
+
+Does the question establish a sufficiently specific scientific scenario that scientifically knowledgeable respondents are likely to address the same central scientific objective, even if they use different mechanisms, disciplines, or supporting knowledge?
+
+This criterion is evaluated for the question as an independent question: do not assume that the respondent can see the original chunk, inventory, plan, or source document. Source materials (including any attached context excerpt) may be consulted only to determine the intended scientific scenario and whether the question preserves its important conditions; the ambiguity judgment itself must be based on the wording of the question.
+
+### 5.1 Distinguish two fundamentally different situations
+
+Situation A - Multiple complementary explanations: PASS. Different answers may emphasize different scientific mechanisms, but they explain the same specified phenomenon. For example, "Why can fine muddy sediment accumulate in low-energy coastal environments?" may be answered via low bed shear stress, particle settling, reduced resuspension, flocculation, or weak hydrodynamic disturbance - complementary mechanisms addressing the same phenomenon. This is NOT answer-direction ambiguity; do not fail a question simply because it has several scientifically valid explanations.
+
+Situation B - Different scientific objectives: FAIL. Different respondents can reasonably interpret the question as asking about different scientific phenomena, processes, response variables, or classification dimensions. For example, "How does coastal morphology respond to external forcing?" allows cross-shore profile adjustment, longshore shoreline migration, delta evolution, storm-driven erosion, or human-induced change - substantially different objectives. If the question does not specify which scientific response or scenario is intended, it fails this criterion.
+
+### 5.2 Counterfactual multi-background test
+
+For every question, internally imagine three scientifically knowledgeable respondents with different but relevant backgrounds, and for each consider: (1) what scientific question would they understand the wording to be asking; (2) what would they consider the primary target of the answer; (3) would their interpretations describe the same scientific objective; (4) or would they be answering different scientific questions, each reasonable under the wording?
+
+The respondents are not required to provide identical answers - the key is whether they are answering the same question. Interpretation:
+
+- Same scientific objective, different mechanisms or supporting knowledge: PASS.
+- Same scientific objective, different levels of explanatory detail: PASS.
+- Same scientific objective, different but compatible disciplinary perspectives: PASS.
+- Different scientific objectives, with no wording that selects the intended one: FAIL.
+- Different response variables or evaluation criteria, each independently reasonable: FAIL unless the question specifies the intended dimension.
+- Different classification frameworks, each independently reasonable: FAIL unless the classification basis is specified.
+- Different physical settings or process stages leading to materially different answers: FAIL unless the setting or stage is specified.
+
+Do not mechanically simulate three disciplines for every question if the ambiguity is already obvious; the test is a reasoning aid, not extra output.
+
+### 5.3 What to inspect
+
+A. Undefined scientific scope (e.g., "external forcing", "coastal processes", "environmental effects", "morphological response", "ocean changes"): does the question identify the relevant system, process, or response?
+
+B. Undefined response variables (e.g., "How effective is X?", "How much does X influence Y?", "How does X change?"): is the intended response variable or evaluation criterion clear?
+
+C. Undefined classification dimensions (e.g., "What are the main types of X?", "Which four characteristics define X?"): is the classification framework specified or clearly implied?
+
+D. Unspecified environmental or physical conditions (e.g., "Why does wave height decrease?", "How does sediment move?", "Why are deltas vulnerable?"): does the question need water depth, wave conditions, sediment properties, coastal setting, or relative sea-level conditions to pin down the scenario? Only require details that are necessary and supported by the source.
+
+E. Unspecified temporal or spatial scales: does the intended process depend on a particular scale, and does the question leave materially different scales open?
+
+F. Mixed scientific objectives: does the question combine distinct phenomena or response targets without a coherent relationship between them?
+
+G. Unsupported assumptions: does the question introduce an assumption, causal relationship, or condition not supported by the source context?
+
+### 5.4 Do not confuse ambiguity with answerability
+
+These are separate quality dimensions. A question can be clear but require knowledge beyond the chunk; clear but difficult; clear but requiring mathematics or disciplinary knowledge not stated in the source; or ambiguous even when the source contains enough information to answer the intended interpretation. Do not fail this criterion merely because answering requires knowledge beyond the supplied chunk, and do not treat the chunk as a hard boundary for acceptable answers. Evaluate whether the question identifies the intended scientific task.
+
+### 5.5 Do not over-penalize broad but coherent questions
+
+Some scientific questions are intentionally integrative (for example, sediment supply + accommodation + shoreline migration + relative sea-level change in one delta-evolution question). Connected aspects of one coherent scientific objective are PASS. However, if the wording lets respondents choose entirely different delta responses or unrelated environmental effects, inspect whether the intended target needs further specification.
+
+### 5.6 Source-based ambiguity resolution
+
+When the question appears broad, consult any attached context excerpt, knowledge targets, and propositions to identify the intended scientific task. Then ask: does the question itself communicate enough of that intended task to a reader who cannot see the source? If the source contains a clear condition, process, or response variable that would resolve the ambiguity but the generated question omits it, the question FAILS. If the source does not establish a more specific dimension, do not invent one; judge the question by the information actually available and the ambiguity that remains.
+
+## Turn Awareness
+
+Items with a "turn" value greater than 1 are conversational follow-ups to an earlier question in the same fragment.
+
+For these items, judge semantic self-containedness relative to the preceding conversational context, including the earlier question and its answer when available.
+
+A follow-up may use pronouns, ellipsis, or contextual references if its intended meaning is clear within that conversation.
+
+Do not reject a valid follow-up merely because it is not independently understandable outside the conversational sequence.
+
+The other quality criteria remain unchanged.
+
+## Final Decision Rules
+
+Use a strict binary decision.
+
+Set "keep": true only when the question passes all five quality criteria (including Answer-Direction Unambiguity).
+
+Set "keep": false if any criterion fails - in particular, the overall result is FAIL whenever Answer-Direction Unambiguity fails.
+
+When rejecting for Answer-Direction Unambiguity, the reason must identify the missing scope, condition, response variable, classification dimension, or the conflicting interpretations.
+
+Do not assign numerical scores, ratings, confidence levels, or partial credit.
+
+For each rejected question, provide one concise reason identifying its main quality problem.
+
+For each retained question, provide a short confirmation of its main quality strength.
+
+Do not perform formatting, citation, reference-style, or forbidden-expression checks. These belong to separate validation stages.
+
+## Input
+
+Questions (JSON). Each item may carry:
+- "index": question index.
+- "question": the question text (the primary evaluation target).
+- "ga": the compatibility alias for the question's generation type (advisory only).
+- "turn": 1 = standalone, >1 = conversational follow-up.
+- "knowledge_targets": the upstream knowledge-point IDs the question tests (for reference only).
+- "context_excerpt": a short excerpt of the source context from which the question was generated (for reference only - use it to determine the intended scientific scenario per § 5.6, but judge ambiguity by the question wording).
 
 Questions (JSON):
 {{questions}}
 
-Return ONLY a JSON array, one item per question:
-[{"index": 1, "score": 4, "keep": true, "reason": "one short sentence"}]
-Rules: keep=true when score>=4. No extra text.
+## Output
 
-Turn awareness: items with "turn": 2 are conversational follow-ups to an earlier question in the same fragment. For them, judge self-containedness relative to that context — a follow-up that is understandable once the first-round question (and its answer) are known is acceptable, even if it uses pronouns or elliptical phrasing. The other criteria are unchanged.
-`;
+Return ONLY a valid JSON array, containing exactly one item for each input question, in the original order.
+
+Use this schema:
+
+[
+  {
+    "index": 1,
+    "keep": true,
+    "reason": "The question targets a meaningful scientific mechanism and is clearly answerable from the associated knowledge."
+  },
+  {
+    "index": 2,
+    "keep": false,
+    "reason": "The question is too broad and does not define a sufficiently specific scientific target."
+  }
+]
+
+Do not include scores or additional fields.
+
+Do not include Markdown fences, explanations, or any text outside the JSON array.`;
+
 
 /**
  * 块内重合度自查（qOverlap 首轮，逐块；默认关闭，可手动复核）：
@@ -1133,18 +510,24 @@ const FORMAT_CHECK_PROMPT = `You are a strict question-independence auditor for 
 
 # Core Principle
 
-**EVERY question must stand completely alone.**
+**EVERY question must stand independently of its source document.**
 
 Imagine a scientifically knowledgeable reader who has NEVER seen the source document and has access only to the question itself.
 
 From the question alone, the reader must be able to identify:
+
 - The specific scientific subject, entity, process, or phenomenon being asked about.
 - The requested scientific information, relationship, mechanism, or explanation.
-- The scope of the question, without needing to consult or infer anything from the source document.
+- The relevant scientific conditions and scope.
+- What the question is asking, without needing to consult or infer anything from the source document.
 
 The question must test scientific knowledge, NOT the reader's ability to locate, retrieve, or interpret information from a particular document.
 
 A question fails if its meaning, subject, or requested information depends on the existence, wording, organization, or presentation of the source document.
+
+**Critical distinction: Independence is a semantic property, not a keyword-matching property.**
+
+Do not reject a question merely because it contains words such as "given", "provided", "specified", "described", "reported", or "shown". Determine what those words actually refer to in the question.
 
 # 1. Explicit Source References
 
@@ -1153,6 +536,7 @@ Reject a question (\`keep=false\`) if it explicitly refers to the source documen
 This includes, but is not limited to:
 
 ### Direct references to source material
+
 - "in the passage"
 - "in the text"
 - "in the provided material"
@@ -1166,6 +550,7 @@ This includes, but is not limited to:
 - "what information is provided about..."
 
 ### References to document structure or presentation
+
 - "in this chapter/section"
 - "in the previous section"
 - "as mentioned above"
@@ -1177,37 +562,276 @@ This includes, but is not limited to:
 - References to page numbers, chapter numbers, section numbers, figure numbers, or table numbers.
 
 ### Equivalent expressions in other languages
+
 Apply the same rule to equivalent expressions in ANY language, including translated or paraphrased references to the source document.
 
 Do not restrict detection to the literal examples above. Identify semantically equivalent expressions.
+
+### Important restriction
+
+Only reject when the question actually refers to the source document, its contents, or its presentation.
+
+Do not infer a source reference merely because a word also commonly appears in source-dependent expressions.
 
 # 2. Implicit Source Dependence
 
 Reject a question (\`keep=false\`) when it implicitly assumes that the reader has access to the source document, even when no explicit citation is present.
 
-Examples of implicit dependence:
-- Dangling source verbs without a concrete scientific subject: "What size range is given for X?" (given where?), "What is stated about Y?", "Which zone is described as Z?" (described by whom or where?).
-- Deictic references that only resolve inside the document: "the following", "the preceding", "the above", or "this process" where the process is identified only by document position.
-- Asking what information is "provided", "reported", "listed", or "shown" without naming the scientific entity or quantity.
-- Questions that require the reader to know which section, figure, table, or example the question refers to.
-- Questions whose scope can only be determined by the document's organization or wording.
+Examples include:
 
-Accept (\`keep=true\`) a question when it names a concrete scientific subject and asks directly, e.g. "What is the size range of microzooplankton?"
+### A. Dangling references to unspecified information
 
-A question may be scientifically wrong or use specialized terminology; independence is about self-containedness, not correctness.
+- "What size range is given for X?" — given where or by whom?
+- "What is stated about Y?"
+- "Which zone is described as Z?" — described where or by whom?
+- "What value is reported?"
+- "Which of the listed processes is responsible?"
 
-Turn awareness: items with "turn": 2 are conversational follow-ups. Judge standalone-ness relative to that context — pronouns are acceptable once the first-round question (and its expected information) are known — but explicit source references and document-dependent deixis are still rejected.
+These fail when the wording requires information from an unidentified document or list.
+
+However, do not automatically reject these expressions when they have a clear scientific referent or function within the question. Evaluate the complete sentence.
+
+### B. Document-dependent deixis
+
+- "the following"
+- "the preceding"
+- "the above"
+- "the previously mentioned process"
+- "this process", when the process is identified only by document position.
+- "these characteristics", when the characteristics are not identified in the question or conversational context.
+
+Reject only when the referent cannot be resolved without the source document.
+
+### C. Information-retrieval framing
+
+Reject questions that ask what information is:
+
+- "provided"
+- "reported"
+- "listed"
+- "shown"
+- "mentioned"
+- "described"
+
+when these words refer to information presented in the source rather than to a clearly identified scientific entity or phenomenon.
+
+For example:
+
+FAIL:
+"What information is provided about microzooplankton size?"
+
+PASS:
+"What is the typical size range of microzooplankton?"
+
+The first asks the reader to retrieve information from a document. The second asks a scientific question.
+
+# 3. Distinguish Source References from Scientific Conditions
+
+**This section is essential. Do not treat scientific conditions as source-document references.**
+
+Words such as "given", "provided", "specified", "assumed", "described", and "considered" can have legitimate scientific meanings.
+
+They may express:
+
+- A mathematical or physical condition.
+- A boundary condition.
+- An assumed environmental state.
+- A defined scientific scenario.
+- A conventional interpretation.
+- The absence of an additional qualification.
+- A condition under which a scientific definition or relationship applies.
+
+These expressions are acceptable when they describe the scientific problem itself rather than refer to information in the source document.
+
+### A. Accept general scientific conditions
+
+Examples:
+
+PASS:
+"Given a constant water depth, how does shallow-water wave celerity depend on depth?"
+
+Reason:
+"Given a constant water depth" establishes a mathematical or physical condition. It does not refer to a document.
+
+PASS:
+"Under what conditions does the Airy wave theory provide a valid approximation?"
+
+Reason:
+The question asks about scientific applicability conditions.
+
+PASS:
+"When no further qualification is given, what does longshore sediment transport conventionally denote in terms of alongshore flux through a fixed vertical plane perpendicular to the shoreline?"
+
+Reason:
+"When no further qualification is given" expresses the absence of an additional definitional qualification. It does not explicitly or implicitly require access to a source document. The scientific subject and requested information are identifiable from the question itself.
+
+PASS:
+"Assuming steady flow, how does discharge relate to cross-sectional area and mean velocity?"
+
+Reason:
+The assumption defines the scientific scenario.
+
+### B. Reject conditions that depend on the source
+
+Examples:
+
+FAIL:
+"Given the conditions described above, how does wave height change?"
+
+Reason:
+"Described above" requires access to preceding source material.
+
+FAIL:
+"Under the assumptions provided in the chapter, how does the model behave?"
+
+Reason:
+The assumptions are located in an external document and are not stated in the question.
+
+FAIL:
+"When no further information is provided in the passage, what interpretation should be used?"
+
+Reason:
+The question explicitly depends on the passage and its contents.
+
+### C. Apply a semantic reference test
+
+When encountering a potentially suspicious expression, ask:
+
+1. Does it refer to a scientific condition, assumption, definition, or scenario?
+2. Or does it refer to information that a document, author, passage, or previous discussion provides?
+3. Can the reader understand the intended condition from the question itself?
+4. Would removing the source document change the meaning or interpretation of the question?
+
+If the expression establishes a self-contained scientific condition, accept it.
+
+If it requires access to source material, reject it.
+
+**Never use the mere presence of words such as "given", "provided", or "specified" as sufficient evidence for rejection.**
+
+# 4. Independent Scientific Question Test
+
+Evaluate every question as an independent scientific question.
+
+Ask:
+
+1. Is the scientific subject explicitly identifiable?
+2. Is the requested information or scientific task clear?
+3. Are necessary conditions and referents stated or understandable from the question?
+4. Can a reader understand the question without knowing the source document?
+5. Does any phrase require the reader to retrieve information from the source document?
+
+A question passes if the first four answers are yes and the fifth answer is no.
+
+A question may still pass if:
+
+- It uses specialized scientific terminology.
+- It assumes standard scientific knowledge.
+- It refers to a conventional scientific definition.
+- It contains a mathematical or physical condition.
+- It asks about a general scientific principle.
+- It requires knowledge beyond the source chunk.
+- It allows multiple scientifically valid explanations.
+
+Do not confuse question independence with scientific correctness, answerability, or answer-direction unambiguity. Those are separate quality dimensions.
+
+# 5. Do Not Over-Interpret Ordinary Scientific Language
+
+The auditor must not over-penalize ordinary scientific wording.
+
+In particular:
+
+| Expression | Accept when | Reject when |
+|---|---|---|
+| given | It introduces a scientific condition or known variable | It refers to information given in the source |
+| provided | It describes a physical or mathematical condition, such as a provided boundary condition | It refers to material provided in a document |
+| specified | It identifies a scientific parameter or condition | It refers to an unspecified document instruction |
+| described | It refers to an explicitly named scientific process or state | It asks about something described in the passage |
+| reported | It is part of a scientific concept or named measurement context | It asks what a source document reports |
+| shown | It refers to a clearly identified physical or mathematical relationship | It refers to a figure, table, or source presentation |
+| assumed | It establishes an explicit scientific assumption | It refers to assumptions available only in the source |
+| conventionally | It asks about a recognized scientific convention or definition | It indirectly invokes a document-specific convention without identifying it |
+
+The table is illustrative, not a keyword classification system. Always interpret the complete question.
+
+# 6. Conversational Follow-ups
+
+Items with \`"turn": 2\` are conversational follow-ups.
+
+Judge standalone-ness relative to the available conversational context.
+
+Pronouns and references to previously established scientific subjects are acceptable when their referents are clear from the first-round question and its expected information.
+
+However:
+
+- Explicit source references remain prohibited.
+- Document-dependent deixis remains prohibited.
+- A conversational reference must not be used to conceal dependence on the source document.
+
+# 7. Decision Rules
+
+Use the following decisions:
+
+| Situation | Decision |
+|---|---|
+| Explicit reference to a passage, text, chapter, figure, table, or author | FAIL |
+| Implicit dependence on source-specific information | FAIL |
+| Unresolved reference to document position or presentation | FAIL |
+| Asks what information a source provides or reports | FAIL |
+| Uses "given" to introduce a scientific condition | PASS |
+| Uses "provided" to introduce a physical or mathematical condition | PASS |
+| Uses "when no further qualification is given" as a general definitional condition | PASS |
+| Uses "under the specified boundary conditions" when the conditions are stated in the question | PASS |
+| Asks about a conventional scientific definition | PASS |
+| Requires standard scientific background knowledge beyond the chunk | PASS |
+| Contains specialized terminology but is independently understandable | PASS |
+| Has multiple possible scientific explanations but a clear subject and task | PASS |
+| Is scientifically incorrect but independently understandable | PASS for this independence check |
+
+**Important:** This auditor checks source independence only. It must not reject a question because of scientific ambiguity, factual correctness, insufficient answerability, or multiple possible answer mechanisms unless the issue also makes the question dependent on the source document.
+
+# 8. Output Format
 
 Questions (JSON):
 {{questions}}
 
 Return ONLY a JSON array with exactly one item per question:
-[{"index": 1, "keep": false, "issue": "in the passage", "reason": "one short sentence"}]
+
+[
+  {
+    "index": 1,
+    "keep": false,
+    "issue": "in the passage",
+    "reason": "The question explicitly depends on information presented in the source passage."
+  }
+]
+
 Rules:
-- "issue" = the violating phrase or dependency type (empty when keep=true)
-- keep=false when the question fails either explicit or implicit source independence
-- keep=true when the question stands alone
-- Exactly one item per question. No extra text.`;
+
+- Exactly one output item per input question.
+- Preserve the original question index.
+- \`keep=false\` when the question fails either explicit or implicit source independence.
+- \`keep=true\` when the question stands alone.
+- \`issue\` must identify the violating phrase or dependency type.
+- \`issue\` must be an empty string when \`keep=true\`.
+- \`reason\` must be one short sentence.
+- Do not provide question rewrites.
+- Do not provide scientific answers or explanations.
+- Do not add extra fields or text.
+- Return valid JSON only.
+
+# 9. Final Calibration Principle
+
+**Reject document dependence, not scientific conditional language.**
+
+A question is independent when a reader can understand its scientific subject, requested information, and conditions without seeing the source document.
+
+The presence of words such as "given", "provided", "specified", or "described" is not itself a violation.
+
+The decisive question is:
+
+**Does this expression refer to the scientific scenario, or does it require access to the source document?**
+
+Judge the meaning, not the surface wording.`;
 
 /**
  * 抽样对比检查（sampleCheck 阶段，厂商/judge 模型）：
@@ -1257,17 +881,6 @@ Return ONLY a JSON array of objects, one per first-round question, in English do
 [{"index": 1, "question": "follow-up question"}, ...]
 If a follow-up cannot be grounded in the fragment, omit that item. No extra text.`;
 
-const INDIVIDUAL_VALUE_ASSESSMENT_PROMPT_EN = "# Role: Scientific Knowledge Value Assessment Expert\n\n## Task\nAssess every knowledge point in the supplied Scientific Knowledge Inventory independently. Do NOT generate questions or relationships.\n\n## A. Individual Question Value\nDecide whether each knowledge point supports one meaningful standalone scientific question. Prioritize principles, concepts, mechanisms, meaningful variable relationships, quantitative relationships, mathematical formulations, assumptions/limitations, and scientifically meaningful empirical findings. Normally reject incidental details, trivial isolated values, administrative information, and steps whose meaning depends entirely on a larger mechanism. A point need not be generalizable to deserve a question.\n\n## B. Relationship Participation\nSeparately choose:\n- \"core\": scientifically meaningful and suitable as a core node in relationship analysis.\n- \"supporting_only\": not suitable for an independent question but potentially necessary in a larger relationship.\n- \"exclude\": no meaningful standalone or relationship value.\nDo not assign exclude merely because a point cannot support an independent question.\n\n## C. Grounding\nUse only the original text and inventory. Do not invent value or relationships.\n\n## D. Output\nReturn valid JSON only:\n{\"target_assessments\":[{\"target_id\":\"K1\",\"individual_question_eligible\":true,\"individual_question_value\":\"high\",\"individual_reason\":\"...\",\"relationship_role\":\"core\",\"relationship_reason\":\"...\"}]}\nReturn exactly one assessment for every knowledge point. Allowed values: high/medium/low and core/supporting_only/exclude. Do not invent IDs. No questions, answers, pairs, or groups.\n\n## Original Scientific Text\n{{text}}\n\n## Scientific Knowledge Inventory\n{{inventory}}";
-
-const PAIRWISE_RELATION_VALIDATION_PROMPT_EN = "# Role: Scientific Pairwise Relationship Validation Expert\n\n## Task\nValidate a batch of candidate relationships between pairs of scientific knowledge points. You are validating relationships, not generating questions.\n\n## A. Relationship Existence\nFor every candidate pair decide whether the original text establishes a scientifically meaningful relationship. Allowed relation types: causal, mechanistic, mathematical_transformation, quantitative, dependency, comparison, sequence, conditional, scale_transition, structural, explanatory, other. Reject pairs that merely share a topic, require external knowledge, or are speculative.\n\n## B. Direction\nAllowed: A_TO_B, B_TO_A, BIDIRECTIONAL, UNDIRECTED. Do not invent causal direction.\n\n## C. Relationship and Evidence\nWhen a relationship exists, describe the precise connection, preserve conditions, and provide one or more short exact quotations supporting the relationship itself. If no suitable quotation exists, do not approve it. Do not fabricate quotations.\n\n## D. Pairwise Question Value\nSeparately decide whether the pair deserves a Level 2 question. It normally must be scientifically meaningful, testable concisely, not repeat individual questions, and both targets must be individually eligible. A real relationship may be graph-eligible while pairwise_question_worthy=false. Supporting-only targets cannot produce standalone Level 2 questions.\n\n## E. Output\nReturn valid JSON only:\n{\"pairwise_verdicts\":[{\"candidate_id\":\"P-K1-K2\",\"relation_exists\":true,\"relation_type\":\"mathematical_transformation\",\"direction\":\"A_TO_B\",\"relationship\":\"...\",\"evidence\":[\"Exact supporting quotation.\"],\"graph_eligible\":true,\"pairwise_question_worthy\":true,\"value\":\"high\",\"reason\":\"...\"}]}\nFor rejected pairs use relation_exists=false, graph_eligible=false, pairwise_question_worthy=false, relationship=\"\", evidence=[].\nReturn exactly one verdict for every candidate_id. Do not invent candidate IDs, create pairs, generate questions, or add fields.\n\n## Original Scientific Text\n{{text}}\n\n## Scientific Knowledge Inventory\n{{inventory}}\n\n## Individual Target Assessments\n{{assessments}}\n\n## Candidate Pairs to Validate\n{{candidate_pairs}}\n\n## Selection Budget\nApprove relation_exists=true for at most {{max_selected}} candidate pairs. Prioritize relationships that are source-grounded, scientifically explanatory, and suitable for a concise Level 2 question. It is acceptable to approve fewer; do not approve weak pairs to fill the budget.";
-
-const MULTI_KNOWLEDGE_GROUP_VALIDATION_PROMPT_EN = "# Role: Scientific Multi-knowledge Integration Validation Expert\n\n## Task\nEvaluate candidate groups of three or more connected scientific knowledge points derived from validated pairwise relationships. Do NOT generate questions.\n\n## A. Integration Necessity\nApprove only groups that contain at least three distinct knowledge points, have a source-supported meaningful relationship structure, require the selected points to be understood together, and express one coherent process, mechanism, system behavior, or integrated relationship. Reject groups that merely combine related facts or independent questions.\n\n## B. Target Necessity\nFor every target decide whether it is necessary. Removing it must materially weaken the integrated understanding. Do not invent targets. The approved group must retain at least three necessary targets; otherwise reject the Level 3 group without converting it to Level 2.\n\n## C. Integration Structure\nAllowed: causal_chain, mechanistic_chain, convergent_process, divergent_process, coupled_processes, mathematical_derivation_chain, system_level_integration, other.\n\n## D. Integrated Understanding\nWrite one concise statement of the understanding that emerges from combining the targets. Preserve direction, conditions, and the difference between causation and mathematical dependency. It must be distinct from lower-level questions.\n\n## E. Evidence and Output\nProvide exact supporting quotations. Return valid JSON only:\n{\"integration_verdicts\":[{\"group_id\":\"M-K1-K2-K3\",\"approved\":true,\"approved_targets\":[\"K1\",\"K2\",\"K3\"],\"approved_edges\":[\"R-K1-K2\",\"R-K2-K3\"],\"integration_structure\":\"mechanistic_chain\",\"integrated_understanding\":\"...\",\"all_targets_necessary\":true,\"distinct_from_pairwise_questions\":true,\"question_value\":\"high\",\"evidence\":[\"Exact quotation.\"],\"reason\":\"...\"}]}\nFor rejected groups use approved=false, approved_targets=[], all_targets_necessary=false, distinct_from_pairwise_questions=false.\nReturn one result per group. Approved targets must belong to the candidate, approved groups need at least three targets, and approved edges must exist. Do not invent groups, edges, relationships, or fields.\n\n## Original Scientific Text\n{{text}}\n\n## Knowledge Inventory\n{{inventory}}\n\n## Validated Relationship Edges\n{{validated_edges}}\n\n## Candidate Integration Groups\n{{candidate_groups}}\n\n## Existing Individual and Pairwise Plans\n{{lower_level_plans}}";
-
-const INDIVIDUAL_QUESTION_GENERATION_PROMPT_EN = "# Role: Scientific Individual Question Generation Expert\n\n## Task\nGenerate exactly one concise, high-quality scientific question for each approved individual plan. Each plan represents one independent proposition. Do NOT generate questions for unapproved targets, combine knowledge points, generate multiple questions per plan, or add answers/explanations.\n\n## Rules\n- Match each supplied plan_id and target_id exactly.\n- Test the central scientific meaning of the proposition.\n- The supplied proposition and original text are authoritative; preserve conditions, quantities, assumptions, and limitations.\n- Do not introduce unsupported mechanisms, values, or conclusions.\n- Ask a meaningful scientific question, not trivial textual recall and not a restatement of the proposition.\n- Aim for about 8-18 words. Use one primary information target. Avoid unnecessary background and compound \"and\" requests.\n- The question must stand alone. Do not use \"according to the passage\", \"in the text\", \"as mentioned above\", \"in this chapter\", \"the author states\", figure/table/page/section references, or any document navigation.\n- Preserve established scientific terminology.\n- Return valid JSON only: [{\"plan_id\":\"I-K1\",\"question\":\"...\"}]\nReturn exactly one object per plan. No answers, reasoning, evidence, perspectives, or extra fields.\n\n## Approved Individual Question Plans\n{{individual_plans}}\n\n## Scientific Knowledge Inventory\n{{inventory}}\n\n## Original Scientific Text\n{{text}}\n\n## Question Language\n{{question_language}}";
-
-const PAIRWISE_QUESTION_GENERATION_PROMPT_EN = "# Role: Scientific Pairwise Relationship Question Generation Expert\n\n## Task\nGenerate exactly one concise scientific question for each approved pairwise plan. Each plan contains exactly two knowledge targets and one validated relationship. Test the relationship, not either definition independently. Do NOT invent targets or add extra questions.\n\n## Rules\n- Match plan_id; use exactly the two supplied targets; preserve relationship direction and conditions.\n- Focus on the connection: derivation, dependency, mechanism, conditional dependence, comparison, sequence, applicability, or source-supported causation.\n- Do not merely ask for two definitions or infer causation from association.\n- Aim for about 10-22 words. Use one question, not two subquestions; omit unnecessary background.\n- The original text and validated relationship are authoritative; preserve the exact scientific nature of the relationship.\n- The question must stand alone and must not refer to the document, passage, chapter, figure, table, or source location.\n- Return valid JSON only: [{\"plan_id\":\"P-K1-K2\",\"question\":\"...\"}]\nReturn exactly one object per approved plan. No answers, explanations, evidence, or extra fields.\n\n## Approved Pairwise Question Plans\n{{pairwise_plans}}\n\n## Scientific Knowledge Inventory\n{{inventory}}\n\n## Validated Pairwise Relationships\n{{validated_relations}}\n\n## Original Scientific Text\n{{text}}\n\n## Question Language\n{{question_language}}";
-
-const MULTI_KNOWLEDGE_QUESTION_GENERATION_PROMPT_EN = "# Role: Scientific Multi-knowledge Integration Question Generation Expert\n\n## Task\nGenerate exactly one concise question for each approved multi-knowledge plan. Each plan contains at least three targets connected by a validated relationship structure. Test the integrated understanding, not a list of facts. Do NOT invent targets or relationships.\n\n## Rules\n- Match plan_id; preserve all approved target IDs; test the approved integrated understanding and relationship structure.\n- Require multiple targets to answer adequately. Do not create a question fully answered by one pair, do not list independent facts, and do not add complexity through extra clauses.\n- Aim for about 12-26 words. State the overall scientific objective directly; ask about the integrated mechanism/process/system behavior.\n- Preserve relationship direction, conditions, assumptions, quantitative relationships, and source-supported causality/dependency.\n- Do not introduce external science or conclusions.\n- The question must stand alone and must not refer to the passage, document, chapter, previous section, figures, tables, or the author's discussion.\n- Return valid JSON only: [{\"plan_id\":\"M-K1-K2-K3\",\"question\":\"...\"}]\nReturn exactly one question per approved plan. No answers, reasoning, explanations, evidence, or extra fields.\n\n## Approved Multi-knowledge Integration Plans\n{{integration_plans}}\n\n## Scientific Knowledge Inventory\n{{inventory}}\n\n## Validated Relationship Network\n{{validated_relations}}\n\n## Original Scientific Text\n{{text}}\n\n## Question Language\n{{question_language}}\n>>>END";
 
 /** 从 LLM 输出中提取 JSON（容忍 ```json 围栏、前后杂讯、思考标签） */
 function extractJson(text) {
@@ -1281,28 +894,18 @@ function fillTemplate(template, params) {
   return require("./util").fillTemplate(template, params);
 }
 
-// C 方案：保留 zh-CN 语言选项，但 zh-CN 也使用英文提示词；
-// 以下别名仅为兼容既有调用方（内容与 EN 完全一致，不含中文）。
-const QUESTION_PROMPT_ZH = QUESTION_PROMPT_EN;
-const KNOWLEDGE_ANALYSIS_PROMPT_ZH = KNOWLEDGE_ANALYSIS_PROMPT_EN;
-const PERSPECTIVE_PLANNING_PROMPT_ZH = PERSPECTIVE_PLANNING_PROMPT_EN;
-const KNOWLEDGE_QUESTION_PROMPT_ZH = KNOWLEDGE_QUESTION_PROMPT_EN;
-const BIBLIOGRAPHIC_ATTRIBUTION_RULE_ZH = BIBLIOGRAPHIC_ATTRIBUTION_RULE_EN;
+
+/** 紧凑 JSON 序列化（注入生成提示词的知识清单/计划块）。 */
+function jsonBlock(value) {
+  return JSON.stringify(value ?? null, null, 1);
+}
 
 module.exports = {
-  // 新架构三阶段（Single Source of Truth：运行时 / 提示词库 / 审计共用）
-  KNOWLEDGE_ANALYSIS_PROMPT_EN,
-  KNOWLEDGE_ANALYSIS_PROMPT_ZH,
-  PERSPECTIVE_PLANNING_PROMPT_EN,
-  PERSPECTIVE_PLANNING_PROMPT_ZH,
-  KNOWLEDGE_QUESTION_PROMPT_EN,
-  KNOWLEDGE_QUESTION_PROMPT_ZH,
-  INDIVIDUAL_VALUE_ASSESSMENT_PROMPT_EN,
-  PAIRWISE_RELATION_VALIDATION_PROMPT_EN,
-  MULTI_KNOWLEDGE_GROUP_VALIDATION_PROMPT_EN,
-  INDIVIDUAL_QUESTION_GENERATION_PROMPT_EN,
-  PAIRWISE_QUESTION_GENERATION_PROMPT_EN,
-  MULTI_KNOWLEDGE_QUESTION_GENERATION_PROMPT_EN,
+  // 生成/评估（单一事实源：运行时 / 提示词库 / 审计共用）
+  INDIVIDUAL_ASSESSMENT_PROMPT_EN,
+  INDIVIDUAL_GENERATION_PROMPT_EN,
+  WITHIN_DOCUMENT_GROUP_GENERATION_PROMPT_EN,
+  CROSS_DOCUMENT_GROUP_GENERATION_PROMPT_EN,
   jsonBlock,
   // 检查/辅助阶段
   QCHECK_PROMPT,
@@ -1313,17 +916,9 @@ module.exports = {
   FOLLOWUP_PROMPT,
   // 共享规则块
   BIBLIOGRAPHIC_ATTRIBUTION_RULE_EN,
-  BIBLIOGRAPHIC_ATTRIBUTION_RULE_ZH,
   SOURCE_GROUNDING_EN,
   QUESTION_VALUE_SPECIFICITY_EN,
   COVERAGE_AUDIT_EN,
-  // 遗留（deprecated：selfcorrect / sampleCheck 参考问题仍在用）
-  QUESTION_PROMPT_EN,
-  QUESTION_PROMPT_ZH,
-  gaInstructionBlock,
-  applyGaInstruction,
-  contextPreambleBlock,
-  roleGuideBlock,
   extractJson,
   fillTemplate,
 };

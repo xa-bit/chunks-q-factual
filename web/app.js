@@ -1,20 +1,17 @@
 "use strict";
 
-/**
- * chunks-q 前端交互：任务（文件夹扫盘 / 文件模式，输入为 -chunks.jsonl）→ 串行处理 → 日志；设置自动保存。
- */
+/** chunks-q-factual 前端（下游问题生成版）：模式选择 → 输入预览 → 后台 job → 多教材合并预览 + 质量控制 + 人工审阅。 */
 
 const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
-let entries = [];
-let chunkSelection = { inputPath: "", chunks: [], indexes: new Set() };
-let running = false;
-let stopRequested = false;
 let defaults = {};
-
-// ---------------------------------------------------------------------------
-// 工具
-// ---------------------------------------------------------------------------
+let providers = [];
+let browseData = null;
+let jobPolling = null;
+let pickTarget = null;
+let pickCurrentDir = "/";
+let selectedQId = null;
 
 async function api(pathname, body, method) {
   const opt = { method: method || (body === undefined ? "GET" : "POST") };
@@ -28,78 +25,145 @@ async function api(pathname, body, method) {
   return data;
 }
 
-function addLog(kind, title, detail) {
-  const list = $("process-log");
+function addLog(line) {
+  const list = $("job-log");
+  if (!list) return;
   const li = document.createElement("li");
-  const status = document.createElement("span");
-  status.className = "status " + (kind || "");
-  status.textContent = kind === "ok" ? "✔ 成功" : kind === "fail" ? "✗ 失败" : kind === "pending" ? "○ 处理中" : "·";
-  const main = document.createElement("div");
-  main.className = "dl-main";
-  const t = document.createElement("div");
-  t.className = "dl-title";
-  t.textContent = title;
-  main.appendChild(t);
-  if (detail) {
-    const d = document.createElement("div");
-    d.className = "dl-detail";
-    d.textContent = detail;
-    main.appendChild(d);
-  }
-  li.appendChild(status);
-  li.appendChild(main);
+  li.textContent = line;
   list.appendChild(li);
   list.scrollTop = list.scrollHeight;
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// ---------------------------------------------------------------------------
+// 文件/目录选择弹窗
+// ---------------------------------------------------------------------------
+function openPicker(target) {
+  pickTarget = target;
+  $("pick-modal").classList.remove("hidden");
+  // 目录选择模式：显示「选择当前目录」按钮（进入目录后点击确认）
+  $("pick-choose-btn").classList.toggle("hidden", target.mode !== "dir");
+  const v = target.input ? target.input.value.trim() : "";
+  const i = Math.max(v.lastIndexOf("/"), v.lastIndexOf("\\"));
+  loadPickDir(i > 0 ? v.slice(0, i) : "/");
+}
+async function loadPickDir(dir) {
+  try {
+    const r = await api("/api/list-dir", { dir, mode: pickTarget && pickTarget.mode === "dir" ? "dir" : "file" });
+    pickCurrentDir = r.dir;
+    $("pick-path").value = r.dir;
+    const list = $("pick-list");
+    list.innerHTML = "";
+    if (r.parent) {
+      const up = document.createElement("li");
+      up.className = "pick-item dir";
+      up.textContent = "📁 ..（上一级）";
+      up.addEventListener("click", () => loadPickDir(r.parent));
+      list.appendChild(up);
+    }
+    for (const d of r.dirs) {
+      const li = document.createElement("li");
+      li.className = "pick-item dir";
+      li.textContent = "📁 " + d;
+      li.addEventListener("click", () => loadPickDir(r.dir.replace(/\/$/, "") + "/" + d));
+      list.appendChild(li);
+    }
+    for (const f of r.files || []) {
+      const li = document.createElement("li");
+      li.className = "pick-item file";
+      li.textContent = "📄 " + f;
+      li.addEventListener("click", () => {
+        if (pickTarget) {
+          if (pickTarget.input) {
+            pickTarget.input.value = r.dir.replace(/\/$/, "") + "/" + f;
+            pickTarget.input.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+          if (pickTarget.onPick) pickTarget.onPick(r.dir.replace(/\/$/, "") + "/" + f);
+        }
+        $("pick-modal").classList.add("hidden");
+      });
+      list.appendChild(li);
+    }
+    // 目录选择模式：在文件列表后追加「选择当前目录」入口，双击进入后点按钮确认
+    if (pickTarget && pickTarget.mode === "dir") {
+      const li = document.createElement("li");
+      li.className = "pick-item dir";
+      li.style.fontWeight = "600";
+      li.textContent = "✅ 选择当前目录（" + r.dir + "）";
+      li.addEventListener("click", () => chooseCurrentDir());
+      list.appendChild(li);
+    }
+  } catch (e) {
+    $("pick-list").innerHTML = `<li class="pick-item">加载失败：${esc(e.message)}</li>`;
+  }
+}
+$("pick-close-btn").addEventListener("click", () => $("pick-modal").classList.add("hidden"));
+$("pick-go-btn").addEventListener("click", () => loadPickDir($("pick-path").value.trim()));
+$("pick-top-btn").addEventListener("click", () => loadPickDir("/"));
+
+function bindPick(btnId, inputId, mode) {
+  $(btnId).addEventListener("click", () => openPicker({ input: $(inputId), mode }));
+}
+
+/** 确认选择当前浏览的目录（dir 模式）：写入输入框或回调 onPick。 */
+function chooseCurrentDir() {
+  const dir = pickCurrentDir;
+  if (!dir) return;
+  if (pickTarget) {
+    if (pickTarget.input) {
+      pickTarget.input.value = dir;
+      pickTarget.input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    if (pickTarget.onPick) pickTarget.onPick(dir);
+  }
+  $("pick-modal").classList.add("hidden");
+}
+$("pick-choose-btn").addEventListener("click", () => chooseCurrentDir());
+
+// 浏览区「选择…」：选定目录后直接加入合并预览列表并浏览
+$("browse-dir-pick").addEventListener("click", async () =>
+  openPicker({
+    mode: "dir",
+    onPick: async (p) => {
+      await addBrowseDir(p);
+      doBrowse();
+    },
+  })
+);
+bindPick("pick-single-chunks", "single-chunks");
+bindPick("pick-single-knowledge", "single-knowledge");
+bindPick("pick-single-groups", "single-groups");
+bindPick("pick-single-relations", "single-relations");
+bindPick("pick-cross-groups", "cross-groups");
+bindPick("pick-cross-relations", "cross-relations");
+bindPick("pick-outdir", "out-dir", "dir");
 
 // ---------------------------------------------------------------------------
-// 设置读写
+// 设置
 // ---------------------------------------------------------------------------
-
 const MODEL_KEYS = ["primary", "judge"];
-const MODEL_LABELS = { primary: "问题生成（primary）", judge: "Q 检查 / 抽样对比（judge）" };
-let defaultGaPairs = [];
-let providers = [];
-
-const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+const MODEL_LABELS = { primary: "问题生成（primary）", judge: "检查（judge）" };
 
 function renderModels(models) {
   const box = $("models-box");
   box.innerHTML = "";
   for (const key of MODEL_KEYS) {
     const m = models[key] || {};
-    const providerOptions = providers
-      .map((p) => `<option value="${esc(p.id)}" ${p.id === (m.provider || "custom") ? "selected" : ""}>${esc(p.label)}</option>`)
-      .join("");
+    const providerOptions = providers.map((p) => `<option value="${esc(p.id)}" ${p.id === (m.provider || "custom") ? "selected" : ""}>${esc(p.label)}</option>`).join("");
     const div = document.createElement("div");
     div.className = "model-block";
     div.innerHTML = `
       <div class="model-head">${MODEL_LABELS[key]}</div>
       <div class="settings-grid">
-        <label class="field"><span>供应商（选择后自动填接口地址）</span>
-          <select data-k="${key}" data-f="provider" class="browser-select model-provider">${providerOptions}</select>
-        </label>
-        <label class="field"><span>接口地址（改完自动扫描模型 ID）</span>
-          <div class="field-row">
-            <input type="text" data-k="${key}" data-f="endpoint" value="${esc(m.endpoint || "")}" style="width: 280px" />
-            <button class="secondary mini" data-scan="${key}" type="button">重新扫描</button>
-          </div>
-        </label>
-        <label class="field"><span>API Key（本地可空；填完自动重扫）</span><input type="text" data-k="${key}" data-f="apiKey" value="${esc(m.apiKey || "")}" style="width: 220px" /></label>
-        <label class="field"><span>模型 ID（下拉选自扫描结果，或手填）</span>
-          <select data-modelsel="${key}" class="model-select hidden" style="width: 340px"></select>
-          <input type="text" data-k="${key}" data-f="modelId" value="${esc(m.modelId || "")}" style="width: 340px" />
-        </label>
-        <label class="field"><span>显示名</span><input type="text" data-k="${key}" data-f="modelName" value="${esc(m.modelName || "")}" style="width: 180px" /></label>
-        <label class="field"><span>温度（生成 0.7 增多样性；检查 0.3 求稳定）</span><input type="text" data-k="${key}" data-f="temperature" value="${m.temperature ?? 0.7}" style="width: 70px" /></label>
-        <label class="field"><span>max tokens</span><input type="text" data-k="${key}" data-f="maxTokens" value="${m.maxTokens ?? 2048}" style="width: 90px" /></label>
+        <label class="field"><span>供应商</span><select data-k="${key}" data-f="provider" class="browser-select model-provider">${providerOptions}</select></label>
+        <label class="field"><span>接口地址</span><input type="text" data-k="${key}" data-f="endpoint" value="${esc(m.endpoint || "")}" style="width: 260px" /></label>
+        <label class="field"><span>API Key</span><input type="text" data-k="${key}" data-f="apiKey" value="${esc(m.apiKey || "")}" style="width: 180px" /></label>
+        <label class="field"><span>模型 ID</span><input type="text" data-k="${key}" data-f="modelId" value="${esc(m.modelId || "")}" style="width: 240px" /></label>
+        <label class="field"><span>显示名</span><input type="text" data-k="${key}" data-f="modelName" value="${esc(m.modelName || "")}" style="width: 160px" /></label>
+        <label class="field"><span>温度</span><input type="text" data-k="${key}" data-f="temperature" value="${m.temperature ?? 0.7}" style="width: 70px" /></label>
+        <label class="field"><span>max tokens</span><input type="text" data-k="${key}" data-f="maxTokens" value="${m.maxTokens ?? 8192}" style="width: 90px" /></label>
         <div class="field"><span>&nbsp;</span><button class="secondary" data-test="${key}">测试</button></div>
       </div>
-      <div class="model-test-out summary" data-out="${key}"></div>
-      <div class="model-scan-out summary" data-scanout="${key}"></div>
-    `;
+      <div class="model-test-out summary" data-out="${key}"></div>`;
     box.appendChild(div);
   }
   box.querySelectorAll("[data-test]").forEach((btn) => {
@@ -115,1532 +179,666 @@ function renderModels(models) {
       }
     });
   });
-
-  // 模型扫描：输入接口地址后 GET /models 列出模型 ID 供下拉选择（地址/供应商/API Key 变更自动扫 + 手动重扫）
-  for (const key of MODEL_KEYS) {
-    const block = box.querySelector(`[data-scan="${key}"]`).closest(".model-block");
-    const providerEl = block.querySelector('[data-f="provider"]');
-    const endpointEl = block.querySelector('[data-f="endpoint"]');
-    const apiKeyEl = block.querySelector('[data-f="apiKey"]');
-    const modelIdEl = block.querySelector('[data-f="modelId"]');
-    const sel = block.querySelector(`[data-modelsel="${key}"]`);
-    const scanOut = block.querySelector(`[data-scanout="${key}"]`);
-    const scanBtn = block.querySelector(`[data-scan="${key}"]`);
-    let scanTimer = null;
-
-    const scanModels = async () => {
-      const endpoint = endpointEl.value.trim();
-      if (!endpoint) {
-        scanOut.textContent = "✗ 请先填写接口地址";
-        return;
-      }
-      scanBtn.disabled = true;
-      scanOut.textContent = `扫描模型中… ${endpoint}`;
-      try {
-        const r = await api("/api/list-models", { model: { endpoint, apiKey: apiKeyEl.value.trim() } });
-        if (r.ok && r.models.length) {
-          sel.innerHTML = "";
-          for (const id of r.models) {
-            sel.appendChild(new Option(id.length > 90 ? id.slice(0, 87) + "…" : id, id));
-          }
-          const current = modelIdEl.value.trim();
-          if (current && !r.models.includes(current)) sel.appendChild(new Option(current + "（自定义）", current));
-          sel.classList.remove("hidden");
-          sel.value = current || r.models[0];
-          modelIdEl.value = sel.value;
-          scanOut.textContent = `✔ ${r.detail}：在下拉选择，模型 ID 自动同步`;
-          scheduleSave();
-        } else {
-          sel.classList.add("hidden");
-          scanOut.textContent = `✗ ${r.ok ? r.detail : "扫描失败：" + r.detail}`;
-        }
-      } catch (e) {
-        scanOut.textContent = "✗ 扫描失败：" + e.message;
-      } finally {
-        scanBtn.disabled = false;
-      }
-    };
-
-    const scanDebounced = () => {
-      clearTimeout(scanTimer);
-      scanTimer = setTimeout(scanModels, 500);
-    };
-
-    scanBtn.addEventListener("click", () => scanModels());
-    endpointEl.addEventListener("change", scanDebounced); // 输入接口地址后自动扫描
-    apiKeyEl.addEventListener("change", scanDebounced); // 填完 key 自动重扫（供应商列表需要 key）
-    providerEl.addEventListener("change", () => {
-      const p = providers.find((x) => x.id === providerEl.value);
-      if (p && p.endpoint && endpointEl.value.trim() !== p.endpoint) {
-        endpointEl.value = p.endpoint; // 选中供应商自动填接口地址
-        scanDebounced();
-      }
-      scheduleSave();
-    });
-    sel.addEventListener("change", () => {
-      modelIdEl.value = sel.value;
-      scheduleSave();
-    });
-    modelIdEl.addEventListener("change", () => {
-      if (sel.classList.contains("hidden")) return;
-      const v = modelIdEl.value.trim();
-      if (![...sel.options].some((o) => o.value === v)) sel.appendChild(new Option(v + "（自定义）", v));
-      sel.value = v;
-    });
-    block.querySelectorAll("[data-k]").forEach((el) => el.addEventListener("change", scheduleSave));
-  }
+  box.querySelectorAll("input, select").forEach((el) => el.addEventListener("change", scheduleSave));
 }
 
 function collectModels() {
-  const models = {};
+  const out = {};
   document.querySelectorAll("#models-box [data-k]").forEach((el) => {
-    const k = el.dataset.k;
-    models[k] = models[k] || {};
-    const f = el.dataset.f;
-    let v = el.value;
-    if (f === "temperature" || f === "maxTokens") v = Number(v) || 0;
-    models[k][f] = v;
+    const k = el.dataset.k, f = el.dataset.f;
+    out[k] = out[k] || {};
+    out[k][f] = f === "temperature" || f === "maxTokens" ? Number(el.value) || undefined : el.value;
   });
-  return models;
-}
-
-// ---------------------------------------------------------------------------
-// GA pair（提问角度）编辑：覆盖指令/停用参与本工具的块级 GA 分配
-// ---------------------------------------------------------------------------
-
-/** 问题视角（GA）只读展示：三视角由 Stage 2 对每个知识目标动态选择，无逐块分配方式。 */
-function renderPerspectives(pairs) {
-  const box = $("ga-box");
-  box.innerHTML = "";
-  const list = (pairs || []).filter(Boolean);
-  if (!list.length) {
-    const p = document.createElement("p");
-    p.className = "hint";
-    p.textContent = "（视角定义加载中或为空；内置三视角见 server/ga.js）";
-    box.appendChild(p);
-    return;
-  }
-  for (const pair of list) {
-    const div = document.createElement("div");
-    div.className = "ga-row perspective-row";
-    const enabled = pair.enabled !== false;
-    div.innerHTML = `
-      <label class="checkbox-field"><input type="checkbox" disabled ${enabled ? "checked" : ""} /> ${enabled ? "启用" : "停用"}</label>
-      <label class="field"><span>视角名称（GA）</span><input type="text" value="${esc(pair.name || "")}" disabled style="width: 180px" /></label>
-      <label class="field ga-prompt-field"><span>视角指令（Stage 2 规划 / Stage 3 生成共用；全文见「提示词库 → GA 视角库」）</span><textarea rows="3" disabled>${esc(pair.prompt || "")}</textarea></label>
-    `;
-    box.appendChild(div);
-  }
-}
-
-function fileRows() {
-  return [...document.querySelectorAll("#files-list .files-row input")]
-    .map((i) => i.value.trim())
-    .filter(Boolean);
-}
-
-function resetChunkSelection() {
-  chunkSelection = { inputPath: "", chunks: [], indexes: new Set() };
-  $("chunks-picker").classList.add("hidden");
-  $("chunks-check-list").innerHTML = "";
-  $("chunks-pick-summary").textContent = "默认全部处理；未勾选任何 chunk = 全部";
-}
-
-function syncChunkSelectionWithFiles() {
-  const files = fileRows();
-  if (!chunkSelection.inputPath || files.length !== 1 || !files.includes(chunkSelection.inputPath)) resetChunkSelection();
-}
-
-function updateChunkSelectionSummary() {
-  const n = chunkSelection.chunks.length;
-  const k = chunkSelection.indexes.size;
-  if (!n) {
-    $("chunks-pick-summary").textContent = "默认全部处理；未勾选任何 chunk = 全部";
-    return;
-  }
-  $("chunks-pick-summary").textContent = k
-    ? `已选 ${k}/${n} 个 chunk；只处理这些 chunks（其余不生成）`
-    : `未勾选任何项 = 处理全部 ${n} 个 chunks`;
-}
-
-function renderChunkChoices(chunks) {
-  const box = $("chunks-check-list");
-  box.innerHTML = "";
-  for (const c of chunks) {
-    const label = document.createElement("label");
-    label.className = "chunk-check-row";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.value = String(c.index);
-    cb.checked = chunkSelection.indexes.has(Number(c.index));
-    cb.disabled = !!c.skipGen;
-    cb.addEventListener("change", () => {
-      if (cb.checked) chunkSelection.indexes.add(Number(c.index));
-      else chunkSelection.indexes.delete(Number(c.index));
-      updateChunkSelectionSummary();
-    });
-    const title = document.createElement("span");
-    title.className = "chunk-check-title";
-    title.textContent = `Chunk ${c.index} · ${c.summary || ""}${c.skipGen ? "（跳过生成）" : ""}`;
-    const meta = document.createElement("span");
-    meta.className = "chunk-check-meta";
-    meta.textContent = `${c.charLen} 字符${c.gas && c.gas.length ? " · " + c.gas.join("+") : ""}`;
-    label.append(cb, title, meta);
-    box.appendChild(label);
-  }
-  $("chunks-picker").classList.remove("hidden");
-}
-
-async function loadChunkChoices() {
-  const files = fileRows();
-  if (files.length !== 1) {
-    return alert("当前 chunk 选择仅支持单个输入文件；请只保留一个 -chunks.jsonl 路径");
-  }
-  const inputPath = files[0];
-  if (!inputPath) return alert("请先填写 -chunks.jsonl 路径");
-  const btn = $("chunks-pick-btn");
-  const old = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = "加载中…";
-  try {
-    const r = await api("/api/chunks", { inputPath });
-    if (chunkSelection.inputPath !== inputPath) chunkSelection.indexes = new Set();
-    chunkSelection.inputPath = inputPath;
-    chunkSelection.chunks = r.chunks || [];
-    renderChunkChoices(chunkSelection.chunks);
-    updateChunkSelectionSummary();
-  } catch (e) {
-    alert("加载 chunk 结构失败: " + e.message);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = old;
-  }
-}
-
-function addFileRow(value = "") {
-  const list = $("files-list");
-  const row = document.createElement("div");
-  row.className = "files-row";
-  const input = document.createElement("input");
-  input.type = "text";
-  input.placeholder = "/mnt/d/try/xxx/xxx-chunks/xxx-chunks.jsonl";
-  input.style.flex = "1";
-  input.value = value;
-  input.addEventListener("change", () => {
-    scheduleSave();
-    syncChunkSelectionWithFiles();
-    triggerFilesRescan();
-  });
-  const pickBtn = document.createElement("button");
-  pickBtn.className = "secondary mini";
-  pickBtn.type = "button";
-  pickBtn.textContent = "选择…";
-  pickBtn.title = "在服务端目录弹窗中选择该 -chunks.jsonl";
-  pickBtn.addEventListener("click", () => openPicker({ mode: "file", input }));
-  const btn = document.createElement("button");
-  btn.className = "secondary mini";
-  btn.type = "button";
-  btn.textContent = "删除";
-  btn.addEventListener("click", () => {
-    row.remove();
-    if (!document.querySelector("#files-list .files-row")) addFileRow();
-    syncChunkSelectionWithFiles();
-    scheduleSave();
-  });
-  row.append(input, pickBtn, btn);
-  list.appendChild(row);
-}
-
-function renderFileRows(paths) {
-  const list = $("files-list");
-  list.innerHTML = "";
-  for (const v of paths && paths.length ? paths : [""]) addFileRow(v);
-  resetChunkSelection();
-}
-
-/** 文件模式：输入路径变更后防抖重扫任务清单（静默，不弹窗） */
-let filesRescanTimer = null;
-function triggerFilesRescan() {
-  clearTimeout(filesRescanTimer);
-  filesRescanTimer = setTimeout(() => {
-    if (document.querySelector('input[name="mode"]:checked').value === "files") doScan(true).catch(() => {});
-  }, 700);
-}
-
-/** 弹窗连续多选：追加一个文件行（去重；末行空着就填末行），并触发重扫 */
-function appendFileRow(full) {
-  if (fileRows().includes(full)) return false;
-  const inputs = [...document.querySelectorAll("#files-list .files-row input")];
-  const last = inputs[inputs.length - 1];
-  if (last && !last.value.trim()) {
-    last.value = full;
-    last.dispatchEvent(new Event("change", { bubbles: true }));
-  } else {
-    addFileRow(full);
-    scheduleSave();
-    triggerFilesRescan();
-  }
-  return true;
+  return out;
 }
 
 function currentSettings() {
   return {
-    language: $("set-language").value,
-    root: $("scan-root").value.trim(),
-    outputDir: $("output-dir").value.trim(),
-    filesInput: fileRows().join("\n"),
-    intervalSec: Number($("set-interval").value) || 0,
+    language: "en",
+    outputDir: $("out-dir").value.trim(),
     force: $("force").checked,
     taskConfig: {
-      knowledgePointLength: Number($("set-qgl").value) || 2000,
-      derivationContext: {
-        appendToChunk: $("set-deriv-append").checked,
+      runName: $("run-name").value.trim(),
+      context: {
+        perChunkMaxChars: Number($("ctx-per-chunk").value) || 30000,
+        maxContextChars: Number($("ctx-max").value) || 150000,
+        maxChunksPerGroup: Number($("ctx-max-chunks").value) || 12,
+        includePremise: $("ctx-premise").checked,
+        includeFullEvidence: $("ctx-evidence").checked,
       },
     },
     models: collectModels(),
     pipeline: {
-      architecture: "complexity",
-      questionGen: { enabled: $("st-qgen").checked, modelKey: "primary" },
-      relationshipAnalysis: {
-        enabled: $("st-relanalysis").checked,
-        modelKey: "primary",
-        pairBatchSize: 8,
-        multiBatchSize: 4,
-        maxGroupSize: 5,
-        },
-      generation: {
-        individual: $("st-gen-individual").checked,
-        pairwise: $("st-gen-pairwise").checked,
-        multiKnowledge: $("st-gen-multi").checked,
-        maxConcurrency: 1,
-      },
-      questionCheck: {
-        enabled: $("st-qcheck").checked,
-        modelKey: "judge",
-        threshold: Number($("st-qcheck-th").value) || 4,
-        batchSize: Number($("st-qcheck-bs").value) || 8,
-      },
-      formatCheck: {
-        enabled: $("st-fmtllm").checked,
-        modelKey: "judge",
-        batchSize: Number($("st-fmtllm-bs").value) || 16,
-      },
-      selfCorrect: { enabled: $("st-selfcorrect").checked },
-      qOverlap: {
-        enabled: $("st-qoverlap").checked,
-        modelKey: "primary",
-        threshold: Number($("st-qoverlap-th").value) || 70,
-        global: $("st-qoverlap-global").checked,
-        globalBatchSize: Number($("st-qoverlap-gbs").value) || 30,
-      },
-      sampleCheck: {
-        enabled: $("st-samplecheck").checked,
-        modelKey: "judge",
-        sampleChunks: Number($("st-samplecheck-n").value) || 5,
-      },
-      multiTurn: { enabled: $("st-multiturn").checked, nonMath: true, series: $("st-mt-series").checked, maxRounds: Number($("st-mt-rounds").value) || 1 },
+      questionGen: { enabled: true, modelKey: "primary" },
+      generation: { individual: $("gen-individual").checked, withinGroups: $("gen-within").checked, crossGroups: true },
+      questionCheck: { enabled: $("st-qcheck").checked, modelKey: "judge", batchSize: Number($("st-qcheck-bs").value) || 8 },
+      formatCheck: { enabled: $("st-fmtllm").checked, modelKey: "judge", batchSize: 16 },
+      qOverlap: { enabled: $("st-qoverlap").checked, modelKey: "primary", threshold: Number($("st-qoverlap-th").value) || 70, global: true, globalBatchSize: 30 },
+      multiTurn: { enabled: $("st-multiturn").checked },
+      selfCorrect: { enabled: false },
     },
   };
 }
 
 function applySettings(s) {
   if (!s) return;
-  $("set-language").value = s.language || "en";
-  $("scan-root").value = s.root || "";
-  $("output-dir").value = s.outputDir || "";
-  renderFileRows((s.filesInput || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean));
-  $("set-interval").value = s.intervalSec ?? 3;
-  $("force").checked = !!s.force;
-  $("set-qgl").value = s.taskConfig?.knowledgePointLength ?? 2000;
-  $("set-deriv-append").checked = s.taskConfig?.derivationContext?.appendToChunk !== false;
-  $("st-multiturn").checked = s.pipeline?.multiTurn?.enabled !== false;
-  $("st-mt-series").checked = s.pipeline?.multiTurn?.series !== false;
-  $("st-mt-rounds").value = s.pipeline?.multiTurn?.maxRounds ?? 1;
-  $("st-qgen").checked = s.pipeline?.questionGen?.enabled !== false;
-  $("st-relanalysis").checked = s.pipeline?.relationshipAnalysis?.enabled !== false;
-  $("st-gen-individual").checked = s.pipeline?.generation?.individual !== false;
-  $("st-gen-pairwise").checked = s.pipeline?.generation?.pairwise !== false;
-  $("st-gen-multi").checked = s.pipeline?.generation?.multiKnowledge !== false;
-  $("st-qcheck").checked = s.pipeline?.questionCheck?.enabled !== false;
-  $("st-qcheck-th").value = s.pipeline?.questionCheck?.threshold ?? 4;
-  $("st-qcheck-bs").value = s.pipeline?.questionCheck?.batchSize ?? 8;
-  $("st-fmtllm").checked = s.pipeline?.formatCheck?.enabled !== false;
-  $("st-fmtllm-bs").value = s.pipeline?.formatCheck?.batchSize ?? 16;
-  $("st-selfcorrect").checked = s.pipeline?.selfCorrect?.enabled === true;
-  $("st-qoverlap").checked = s.pipeline?.qOverlap?.enabled !== false;
-  $("st-qoverlap-th").value = s.pipeline?.qOverlap?.threshold ?? 70;
-  $("st-qoverlap-global").checked = s.pipeline?.qOverlap?.global !== false;
-  $("st-qoverlap-gbs").value = s.pipeline?.qOverlap?.globalBatchSize ?? 30;
-  $("st-samplecheck").checked = s.pipeline?.sampleCheck?.enabled !== false;
-  $("st-samplecheck-n").value = s.pipeline?.sampleCheck?.sampleChunks ?? 5;
+  const c = s.taskConfig?.context || {};
+  $("ctx-per-chunk").value = c.perChunkMaxChars ?? 30000;
+  $("ctx-max").value = c.maxContextChars ?? 150000;
+  $("ctx-max-chunks").value = c.maxChunksPerGroup ?? 12;
+  $("ctx-premise").checked = c.includePremise !== false;
+  $("ctx-evidence").checked = c.includeFullEvidence !== false;
+  $("out-dir").value = s.outputDir || "";
+  $("st-qcheck").checked = s.pipeline?.questionCheck?.enabled === true;
+  $("st-fmtllm").checked = s.pipeline?.formatCheck?.enabled === true;
+  $("st-qoverlap").checked = s.pipeline?.qOverlap?.enabled === true;
+  $("st-multiturn").checked = s.pipeline?.multiTurn?.enabled === true;
   renderModels(s.models || {});
-
 }
 
 let saveTimer = null;
-function saveSettingsNow() {
-  clearTimeout(saveTimer);
-  saveTimer = null;
-  return api("/api/settings", { settings: currentSettings() }).then(() => loadPromptLibrary());
-}
 function scheduleSave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    saveSettingsNow().catch(() => {});
+    api("/api/settings", { settings: currentSettings() }).catch(() => {});
   }, 600);
 }
 
 // ---------------------------------------------------------------------------
-// 任务
+// 模式与输入
 // ---------------------------------------------------------------------------
-
+function currentMode() {
+  return document.querySelector('input[name="mode"]:checked').value;
+}
 document.querySelectorAll('input[name="mode"]').forEach((el) =>
   el.addEventListener("change", () => {
-    $("folder-box").classList.toggle("hidden", el.value !== "folder" || !el.checked);
-    $("files-box").classList.toggle("hidden", el.value !== "files" || !el.checked);
+    $("single-box").classList.toggle("hidden", currentMode() !== "single");
+    $("cross-box").classList.toggle("hidden", currentMode() !== "cross");
   })
 );
 
-const STATUS_TEXT = { done: ["✔ 已生成", "ok"], ready: ["○ 待处理", "pending"], missing: ["✗ 缺 md-chunks 分块", "fail"], error: ["✗ 不能作为输入", "fail"] };
+function addCrossDocRow(d = {}) {
+  const row = document.createElement("div");
+  row.className = "files-row";
+  row.innerHTML = `
+    <input type="text" data-f="chunksPath" placeholder="chunks jsonl 路径" value="${esc(d.chunksPath || "")}" style="flex: 2" />
+    <input type="text" data-f="knowledgePath" placeholder="knowledge jsonl 路径" value="${esc(d.knowledgePath || "")}" style="flex: 2" />
+    <button class="secondary mini" data-del type="button">删除</button>`;
+  row.querySelector("[data-del]").addEventListener("click", () => row.remove());
+  $("cross-docs").appendChild(row);
+}
+$("cross-add-btn").addEventListener("click", () => addCrossDocRow());
 
-function renderList() {
-  const list = $("task-list");
-  list.innerHTML = "";
-  for (const e of entries) {
-    const [text, cls] = STATUS_TEXT[e.status] || ["·", ""];
-    const li = document.createElement("li");
-    const st = document.createElement("span");
-    st.className = "status " + cls;
-    st.textContent = text;
-    const main = document.createElement("div");
-    main.className = "dl-main";
-    const t = document.createElement("div");
-    t.className = "dl-title";
-    t.textContent = e.stem;
-    const d = document.createElement("div");
-    d.className = "dl-detail";
-    d.textContent = e.relDir + (e.status === "ready" && e.inputPath ? "　" + e.inputPath : "") + (e.skipReason ? "　" + e.skipReason : "");
-    if (chunkSelection.inputPath === e.inputPath && chunkSelection.indexes.size) {
-      d.textContent += `　仅选 ${chunkSelection.indexes.size}/${chunkSelection.chunks.length} chunks`;
-    }
-    main.appendChild(t);
-    main.appendChild(d);
-    const browseBtn = document.createElement("button");
-    browseBtn.className = "secondary mini";
-    browseBtn.textContent = "浏览";
-    browseBtn.disabled = !e.inputPath;
-    browseBtn.title = e.inputPath ? "浏览该文献的分块与问题" : "缺少分块文件路径，无法浏览";
-    browseBtn.addEventListener("click", () =>
-      openBrowse({ inputPath: e.inputPath, outDir: e.outDir, strictOutDir: false }).catch((err) => alert("浏览失败: " + err.message))
-    );
-    li.appendChild(st);
-    li.appendChild(main);
-    li.appendChild(browseBtn);
-    list.appendChild(li);
+function collectDocuments() {
+  if (currentMode() === "single") {
+    return [{ chunksPath: $("single-chunks").value.trim(), knowledgePath: $("single-knowledge").value.trim() }];
   }
+  return [...document.querySelectorAll("#cross-docs .files-row")]
+    .map((row) => ({
+      chunksPath: row.querySelector('[data-f="chunksPath"]').value.trim(),
+      knowledgePath: row.querySelector('[data-f="knowledgePath"]').value.trim(),
+    }))
+    .filter((d) => d.chunksPath || d.knowledgePath);
 }
 
-/** 开始处理按钮可用条件：有待处理条目，或（勾选覆盖且有已处理条目） */
-function updateProcessBtn() {
-  const hasReady = entries.some((e) => e.status === "ready");
-  const canForce = $("force").checked && entries.length > 0;
-  $("process-btn").disabled = !(hasReady || canForce);
-  $("quota-preview-btn").disabled = entries.length === 0;
+function groupsPathFor(mode) {
+  return mode === "cross" ? $("cross-groups").value.trim() : $("single-groups").value.trim();
+}
+function relationsPathFor(mode) {
+  return mode === "cross" ? $("cross-relations").value.trim() : $("single-relations").value.trim();
+}
+function onlyTypesFor(mode) {
+  if (mode === "cross") return ["cross_document_group"];
+  const t = [];
+  if ($("gen-individual").checked) t.push("individual");
+  if ($("gen-within").checked) t.push("within_document_group");
+  return t.length ? t : null;
 }
 
-async function doScan(silent) {
-  const mode = document.querySelector('input[name="mode"]:checked').value;
-  if (mode === "files") {
-    const files = fileRows();
-    const out = $("output-dir").value.trim();
-    if (!files.length) {
-      if (!silent) return alert("请填写 -chunks.jsonl 路径（或点「选择 -chunks.jsonl 文件…」浏览选择）");
-      return;
+$("preview-btn").addEventListener("click", async () => {
+  const mode = currentMode();
+  const documents = collectDocuments();
+  if (!documents.length) return alert("请先填写输入文件");
+  $("preview-box").classList.remove("hidden");
+  $("preview-box").innerHTML = '<p class="hint">预览中…（零 LLM）</p>';
+  try {
+    const r = await api("/api/input-preview", { mode, documents, groupsPath: groupsPathFor(mode), relationsPath: relationsPathFor(mode) });
+    const c = r.validation.counts;
+    const rows = [];
+    for (const [type, info] of Object.entries(r.plans.byType || {})) {
+      rows.push(`<tr><td>${type}</td><td>${info.plans}</td><td>${info.ready}</td></tr>`);
     }
-    const r = await api("/api/scan", { mode: "files", files, outputDir: out });
-    entries = r.entries;
-    $("files-summary").textContent = `共 ${r.total}：待处理 ${r.ready}，已生成 ${r.done}，缺失 ${r.missing}${r.error ? `，无效输入 ${r.error}` : ""}`;
-  } else {
-    const root = $("scan-root").value.trim();
-    if (!root) {
-      if (!silent) return alert("请填写文献库根目录");
-      return;
-    }
-    const r = await api("/api/scan", { mode: "folder", root });
-    entries = r.entries;
-    $("scan-summary").textContent = `共 ${r.total}：待处理 ${r.ready}，已生成 ${r.done}，缺失（缺 md-chunks 分块）${r.missing}${r.error ? `，无效输入 ${r.error}` : ""}`;
-    $("open-dir-btn").disabled = false;
+    const kd = Object.entries(r.knowledgeDispositions || {}).map(([k, v]) => `${k}: ${v}`).join(" · ");
+    $("preview-box").innerHTML = `
+      <p class="hint">✓ 校验通过（${c.documents} 教材 · ${c.chunks} chunks · ${c.knowledgePoints} 知识点 · 群 ${c.groupsInput}，accepted ${c.groupsAccepted} / rejected ${c.groupsRejected} · 无源 chunk 知识点 ${c.nodesWithoutChunk}）</p>
+      <p class="hint">上游评估分布：${kd || "（无）"} · 预计模型调用：约 ${r.estimatedCalls} 次</p>
+      <table class="stats-table"><thead><tr><th>生成类型</th><th>计划</th><th>上下文就绪</th></tr></thead><tbody>${rows.join("")}</tbody></table>
+      ${r.invalidGroups.length ? `<p class="hint">⚠ 无效群 ${r.invalidGroups.length} 个（不生成）：${r.invalidGroups.map((g) => `${g.groupId}（${g.problems.map((p) => p.detail).join("; ")}）`).join("；")}</p>` : ""}`;
+  } catch (e) {
+    $("preview-box").innerHTML = `<p class="hint">✗ ${esc(e.message)}</p>`;
   }
-  updateProcessBtn();
-  renderList();
-}
-
-$("files-add-btn").addEventListener("click", () => addFileRow());
-
-$("chunks-pick-btn").addEventListener("click", () => loadChunkChoices());
-$("chunks-all-btn").addEventListener("click", () => {
-  for (const c of chunkSelection.chunks) if (!c.skipGen) chunkSelection.indexes.add(Number(c.index));
-  renderChunkChoices(chunkSelection.chunks);
-  updateChunkSelectionSummary();
-});
-$("chunks-clear-btn").addEventListener("click", () => {
-  chunkSelection.indexes.clear();
-  renderChunkChoices(chunkSelection.chunks);
-  updateChunkSelectionSummary();
 });
 
-$("scan-btn").addEventListener("click", () => doScan().catch((e) => alert("扫描失败: " + e.message)));
-$("scan-files-btn").addEventListener("click", () => doScan().catch((e) => alert("失败: " + e.message)));
-$("scan-root").addEventListener("keydown", (e) => e.key === "Enter" && doScan().catch(() => {}));
-$("open-dir-btn").addEventListener("click", () => api("/api/open-dir", { dir: $("scan-root").value.trim() }).catch(() => {}));
-
-// 文件模式：路径/输出目录变更后自动重新生成任务清单（静默），勾选"覆盖"后已处理条目也可点开始处理
-for (const id of ["output-dir", "force"]) {
-  $(id).addEventListener("change", () => {
-    updateProcessBtn();
-    if (id === "force") return;
-    triggerFilesRescan();
-  });
-}
-// 逐行路径输入：任一行变化也触发防抖重扫（在行创建时逐个绑定）
-$("stop-btn").addEventListener("click", async () => {
-  stopRequested = true;
-  await api("/api/stop", {}).catch(() => {});
-  $("process-summary").textContent = "正在立即停止（中断当前请求并清理未完成产物）…";
-});
-
-/** 异步任务：启动后返回 jobId，轮询状态；浏览器不再维持长 HTTP 请求。 */
-async function runProcessAsync(payload, onLog = () => {}) {
-  const start = await api("/api/process", { ...payload, async: true });
-  if (start.skipped) return start;
-  const jobId = start.jobId;
-  let failures = 0;
-  let printed = 0;
-  for (;;) {
-    let st = null;
-    try {
-      st = await api("/api/job-status", { jobId });
-      failures = 0;
-    } catch (e) {
-      failures++;
-      if (failures >= 8) throw new Error("任务状态连接中断（任务可能仍在后台；请刷新后查看结果）");
-      await sleep(1500);
-      continue;
-    }
-    if (st.lastLog) $("process-summary").textContent = `${st.elapsedSec ? `[${st.elapsedSec}s] ` : ""}${st.lastLog}`;
-    for (const line of (st.logs || []).slice(printed)) {
-      printed++;
-      onLog(line);
-    }
-    if (st.done) {
-      if (st.error) throw new Error(st.error);
-      return st.result || { ok: true, logs: st.logs || [] };
-    }
-    await sleep(1000);
-  }
-}
-
+// ---------------------------------------------------------------------------
+// 处理（后台 job）
+// ---------------------------------------------------------------------------
 $("process-btn").addEventListener("click", async () => {
-  if (running) return;
-  const items = entries.filter((e) => e.status !== "error" && (e.status === "ready" || $("force").checked));
-  if (!items.length) return alert("没有待处理条目");
-  running = true;
-  stopRequested = false;
+  const mode = currentMode();
+  const documents = collectDocuments();
+  const settings = currentSettings();
+  const outDir = $("out-dir").value.trim();
+  const runName = $("run-name").value.trim();
+  if (!documents.length) return alert("请先填写输入文件");
+  if (!outDir) return alert("请填写输出目录");
   $("process-btn").disabled = true;
   $("stop-btn").classList.remove("hidden");
-  const settings = currentSettings();
-  // 模型参数输入使用 change + 600ms 防抖；用户改完 maxTokens 立刻点开始时，
-  // 必须先把设置同步到服务端，否则本次 /api/process 仍会使用内存里的旧 maxTokens。
+  $("job-log").innerHTML = "";
   try {
-    await saveSettingsNow();
+    const r = await api("/api/process", {
+      mode, documents, groupsPath: groupsPathFor(mode), relationsPath: relationsPathFor(mode),
+      outDir, run: runName, onlyTypes: onlyTypesFor(mode), settings, force: $("force").checked, async: true,
+    });
+    if (r.skipped) {
+      addLog("已跳过：" + r.reason);
+      $("process-btn").disabled = false;
+      $("stop-btn").classList.add("hidden");
+      return;
+    }
+    addLog(`job ${r.jobId} 已启动`);
+    $("process-log").innerHTML = "";
+    startPolling(outDir);
   } catch (e) {
-    running = false;
-    updateProcessBtn();
+    addLog("✗ 启动失败: " + e.message);
+    $("process-btn").disabled = false;
     $("stop-btn").classList.add("hidden");
-    return alert("保存模型设置失败，未启动任务：" + e.message);
   }
-  const interval = Math.max(0, settings.intervalSec || 0);
-  let ok = 0;
-  let fail = 0;
-  for (let i = 0; i < items.length; i++) {
-    if (stopRequested) break;
-    const e = items[i];
-    $("process-summary").textContent = `处理中 ${i + 1}/${items.length}：${e.stem}`;
-    addLog("pending", `(${i + 1}/${items.length}) ${e.stem}`, "");
-    try {
-      const chunkIndexes = chunkSelection.inputPath === e.inputPath && chunkSelection.indexes.size
-        ? [...chunkSelection.indexes]
-        : null;
-      const r = await runProcessAsync({
-        inputPath: e.inputPath,
-        outDir: e.outDir,
-        force: settings.force,
-        chunkIndexes,
-      }, (line) => addLog("", line, ""));
-      if (r.skipped) {
-        addLog("", e.stem, r.reason);
-      } else {
-        ok++;
-        addLog("ok", e.stem, "完成（详细日志见上方）");
-      }
-    } catch (err) {
-      fail++;
-      addLog("fail", e.stem, err.message);
-    }
-    if (interval && i < items.length - 1 && !stopRequested) await sleep(interval * 1000);
-  }
-  $("process-summary").textContent = `完成：成功 ${ok}，失败 ${fail}${stopRequested ? "（已停止）" : ""}`;
-  addLog("", "队列结束", `成功 ${ok}，失败 ${fail}`);
-  running = false;
-  updateProcessBtn();
-  $("stop-btn").classList.add("hidden");
-  doScan(true).catch(() => {});
 });
 
-$("clear-log-btn").addEventListener("click", () => ($("process-log").innerHTML = ""));
-
-// 问题数量预览：按当前「每 N 字符 1 问」设置，直接扫描各任务的输入文件，预览每块将生成的问题数
-$("quota-preview-btn").addEventListener("click", async () => {
-  const targets = entries.filter((e) => e.inputPath);
-  if (!targets.length) return alert("请先扫描文献库/生成任务清单");
-  const btn = $("quota-preview-btn");
-  btn.disabled = true;
-  const box = $("quota-preview");
-  box.classList.remove("hidden");
-  box.innerHTML = "<p class=\"hint\">扫描中…</p>";
-  let totalFiles = 0, totalKp = 0, html = "";
-  for (const e of targets) {
-    try {
-      const r = await api("/api/quota-preview", { inputPath: e.inputPath });
-      totalFiles++;
-      totalKp += r.totalKnowledgePoints ?? r.totalQuestions ?? 0;
-      const rows = r.chunks
-        .map((c) => `<tr><td>${c.index}</td><td>${c.summary}</td><td>${c.charLen}</td><td>${c.skipGen ? "跳过" : c.quota}</td></tr>`)
-        .join("");
-      html += `<div class="quota-file"><b>${r.stem}</b>：${r.chunkCount} 块（生成 ${r.generatingChunks} 块）→ 知识点引导配额合计 <b>${r.totalKnowledgePoints ?? r.totalQuestions}</b>（N=${r.n} 字符/知识点，四舍五入、每块至少 1 个；最终问题数由个体评估 + 关系图决定）`
-        + `<details><summary>各块明细</summary><table class="stats-table"><thead><tr><th>块</th><th>章节</th><th>字符数</th><th>知识点配额</th></tr></thead><tbody>${rows}</tbody></table></details></div>`;
-    } catch (err) {
-      html += `<div class="quota-file"><b>${e.stem || "未命名"}</b>：✗ ${err.message}</div>`;
-    }
-  }
-  box.innerHTML = `<p class="hint">共 ${totalFiles} 个文件，知识点引导配额合计 <b>${totalKp}</b>（引导值，非最终问题数）</p>` + html;
-  btn.disabled = entries.length === 0;
+$("stop-btn").addEventListener("click", async () => {
+  try { await api("/api/stop", {}); addLog("已请求停止…"); } catch (e) { addLog("停止失败: " + e.message); }
 });
 
-// ---------------------------------------------------------------------------
-// 浏览（分块 + 问题 + 检查结果统计）
-// ---------------------------------------------------------------------------
-
-// LaTeX 公式渲染（KaTeX 本地内置）：把 $$..$$ / \[..\] / $..$ / \(..\) 数学分段
-// 交给 KaTeX，其余保持原文文本节点；行内 $..$ 需含公式特征符（\ ^ _ { } =）才视为数学，
-// 避免把正文里的美元金额等误当公式。未加载 KaTeX 或开关关闭时回退原文。
-const MATH_SEG_RE = /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\$[^$\n]+?\$|\\\([^)\n]*\\\))/g;
-
-function mathRenderOn() {
-  return typeof window.katex !== "undefined" && $("browse-render-math") && $("browse-render-math").checked;
-}
-
-function looksLikeInlineMath(inner) {
-  return /[\\^_{}=]/.test(inner);
-}
-
-function appendRenderedText(parent, text) {
-  if (!text) return;
-  text = String(text).replace(/<\/?span\b[^>]*>/g, ""); // 剥离 md-clean 的引用 span 标记，保留内容
-  if (!mathRenderOn()) {
-    parent.appendChild(document.createTextNode(text));
-    return;
-  }
-  let last = 0;
-  let m;
-  MATH_SEG_RE.lastIndex = 0;
-  while ((m = MATH_SEG_RE.exec(text)) !== null) {
-    if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
-    const seg = m[0];
-    let tex = seg;
-    let display = false;
-    if (seg.startsWith("$$")) { tex = seg.slice(2, -2); display = true; }
-    else if (seg.startsWith("\\[")) { tex = seg.slice(2, -2); display = true; }
-    else if (seg.startsWith("\\(")) { tex = seg.slice(2, -2); }
-    else {
-      tex = seg.slice(1, -1);
-      if (!looksLikeInlineMath(tex)) {
-        parent.appendChild(document.createTextNode(seg));
-        last = m.index + seg.length;
-        continue;
-      }
-    }
-    const span = document.createElement(display ? "div" : "span");
-    span.className = display ? "math-block" : "math-inline";
+let jobOutDir = "";
+function startPolling(outDir) {
+  if (outDir) jobOutDir = outDir;
+  clearInterval(jobPolling);
+  jobPolling = setInterval(async () => {
     try {
-      window.katex.render(tex.trim(), span, { throwOnError: true, displayMode: display, strict: false });
-    } catch (e) {
-      span.textContent = seg; // 渲染失败回退原文
+      const r = await api("/api/job-status", {});
+      const logList = $("job-log");
+      if (r.logs) {
+        const existing = logList.childElementCount;
+        r.logs.slice(existing).forEach((l) => addLog(l));
+      }
+      if (!r.running) {
+        clearInterval(jobPolling);
+        jobPolling = null;
+        $("process-btn").disabled = false;
+        $("stop-btn").classList.add("hidden");
+        if (r.error) {
+          addLog("✗ 任务失败: " + r.error);
+        } else if (r.result) {
+          const st = r.result.stats || {};
+          addLog(`✔ 完成：${st.generated || 0} 问（保留 ${st.kept || 0}）· run=${r.result.run} → ${r.result.outDir}`);
+          addBrowseDir(jobOutDir);
+          $("browse-outdir").value = jobOutDir;
+          doBrowse();
+        }
+      }
+    } catch { /* 忽略轮询错误 */ }
+  }, 2000);
+}
+
+// ---------------------------------------------------------------------------
+// 浏览：多目录合并 + 质量控制筛选 + 单问详情 + 人工审阅
+// ---------------------------------------------------------------------------
+const BROWSE_DIRS_KEY = "cqf-browse-dirs";
+
+/** 清单条目：{dir, enabled}。兼容旧版字符串数组存储（迁移为 enabled:true）。 */
+function browseDirs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(BROWSE_DIRS_KEY) || "[]");
+    return raw.map((x) => (typeof x === "string" ? { dir: x, enabled: true } : { dir: x.dir, enabled: x.enabled !== false }));
+  } catch { return []; }
+}
+function saveBrowseDirs(entries) {
+  const seen = new Set();
+  const out = [];
+  for (const e of entries) {
+    if (!e.dir || seen.has(e.dir)) continue;
+    seen.add(e.dir);
+    out.push({ dir: e.dir, enabled: e.enabled !== false });
+  }
+  localStorage.setItem(BROWSE_DIRS_KEY, JSON.stringify(out));
+}
+
+/** 添加目录：自动识别（含递归）下方全部产物目录，展开为具体目录清单（替代父目录本身）。 */
+async function addBrowseDir(root) {
+  const d = String(root || "").trim();
+  if (!d) return;
+  let detected = null;
+  try {
+    const r = await api("/api/scan-q-dirs", { dir: d });
+    detected = r.dirs || [];
+  } catch (e) {
+    alert("扫描失败: " + e.message);
+    return;
+  }
+  const entries = browseDirs();
+  if (!detected.length) {
+    // 未识别到产物子目录：把输入目录本身作为条目（按原行为）
+    if (!entries.some((e) => e.dir === d)) entries.push({ dir: d, enabled: true });
+    saveBrowseDirs(entries);
+    renderBrowseDirs();
+    alert(`在 ${d} 下未识别到问题产物目录——已按原目录添加（浏览时若无产物会提示）。`);
+    return;
+  }
+  // 用识别到的具体目录替换清单中被其覆盖的条目（父目录本身 + 已是其子目录的旧条目）
+  const rootKey = d.replace(/\/$/, "");
+  const kept = entries.filter((e) => !e.dir.startsWith(rootKey) && !detected.some((dd) => e.dir === dd));
+  for (const dd of detected) kept.push({ dir: dd, enabled: true });
+  saveBrowseDirs(kept);
+  renderBrowseDirs();
+}
+
+function renderBrowseDirs() {
+  const box = $("browse-dirs");
+  const entries = browseDirs();
+  if (!entries.length) {
+    box.innerHTML = '<p class="hint">尚未添加输出目录——点「选择…」后确认目录（自动识别下方全部产物目录），或粘贴路径点「添加目录」。</p>';
+    return;
+  }
+  box.innerHTML = `<p class="hint">产物目录清单（${entries.filter((e) => e.enabled).length}/${entries.length} 参与合并预览；勾选控制是否纳入，✗ 移除）：</p>`;
+  entries.forEach((e) => {
+    const li = document.createElement("div");
+    li.className = "files-row";
+    li.innerHTML = `<label class="checkbox-field" style="flex:1"><input type="checkbox" data-dir="${esc(e.dir)}" ${e.enabled ? "checked" : ""} /> 📁 ${esc(e.dir)}</label>`;
+    li.querySelector("input").addEventListener("change", (ev) => {
+      const ent = browseDirs().find((x) => x.dir === e.dir);
+      if (ent) {
+        ent.enabled = ev.target.checked;
+        saveBrowseDirs(browseDirs().map((x) => (x.dir === e.dir ? { ...x, enabled: ev.target.checked } : x)));
+      }
+    });
+    const btn = document.createElement("button");
+    btn.className = "secondary mini";
+    btn.type = "button";
+    btn.textContent = "✗";
+    btn.addEventListener("click", () => {
+      saveBrowseDirs(browseDirs().filter((x) => x.dir !== e.dir));
+      renderBrowseDirs();
+    });
+    li.appendChild(btn);
+    box.appendChild(li);
+  });
+}
+
+$("browse-dir-add").addEventListener("click", async () => {
+  const v = $("browse-dir-input").value.trim();
+  if (!v) return alert("请填写目录路径");
+  $("browse-dir-add").disabled = true;
+  try {
+    await addBrowseDir(v);
+    $("browse-dir-input").value = "";
+    doBrowse();
+  } finally {
+    $("browse-dir-add").disabled = false;
+  }
+});
+$("browse-dir-clear").addEventListener("click", () => {
+  saveBrowseDirs([]);
+  renderBrowseDirs();
+});
+
+$("browse-btn").addEventListener("click", () => doBrowse());
+$("browse-type").addEventListener("change", () => renderBrowse());
+$("browse-status").addEventListener("change", () => renderBrowse());
+$("browse-qc").addEventListener("change", () => renderBrowse());
+$("browse-run").addEventListener("change", () => renderBrowse());
+
+async function doBrowse() {
+  const enabled = browseDirs().filter((e) => e.enabled).map((e) => e.dir);
+  const single = $("browse-outdir") && $("browse-outdir").value.trim();
+  const outDirs = enabled.length ? enabled : single ? [single] : [];
+  if (!outDirs.length) return alert("清单中没有勾选任何产物目录——请勾选或重新添加");
+  try {
+    browseData = await api("/api/browse", { outDirs });
+    const sel = $("browse-run");
+    const prev = sel.value;
+    sel.innerHTML = '<option value="">全部 run</option>';
+    for (const o of browseData.origins || []) {
+      const opt = document.createElement("option");
+      opt.value = o.run;
+      opt.textContent = `${o.run}（${o.kept}/${o.total}）`;
+      sel.appendChild(opt);
     }
-    parent.appendChild(span);
-    last = m.index + seg.length;
-  }
-  if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
-}
-
-function mathPre(className, text) {
-  const el = document.createElement("pre");
-  el.className = className;
-  appendRenderedText(el, text);
-  return el;
-}
-
-let browseData = null;
-
-const fmtNum = (n) => (n == null ? "—" : Number(n).toLocaleString("en-US"));
-/** tokens 展示：总量 + prompt/completion 拆分（缺 usage 的旧产物显示 —） */
-const fmtTok = (t) => (t && Number.isFinite(t.totalTokens) ? `${fmtNum(t.totalTokens)} tok（p ${fmtNum(t.promptTokens)} + c ${fmtNum(t.completionTokens)}${t.calls ? `，${t.calls} 次调用` : ""}）` : null);
-
-/** 结果位置下拉：同一 -chunks.jsonl 可能在多个目录有产物（默认 <stem>-q/、直接输出到 chunks 目录、旧布局等）。 */
-function renderBrowseResultLocations(data) {
-  const sel = $("browse-result-select");
-  sel.innerHTML = "";
-  if (!Array.isArray(data.resultLocations)) {
-    sel.innerHTML = '<option value="">（服务端为旧代码：请重启 npm start 后刷新）</option>';
-    return;
-  }
-  const locs = data.resultLocations;
-  if (!locs.length) {
-    sel.innerHTML = '<option value="">（未找到结果位置）</option>';
-    return;
-  }
-  for (const loc of locs) {
-    const opt = document.createElement("option");
-    opt.value = loc.outDir;
-    const time = loc.createdAt ? new Date(loc.createdAt).toLocaleString("zh-CN", { hour12: false }) : "—";
-    const q = loc.counts && Number.isFinite(loc.counts.questions) ? loc.counts.questions : "?";
-    const tag = loc.isLatest ? "最新" : "旧结果";
-    const shortPath = String(loc.outDir || "").replace(/\\/g, "/").split("/").filter(Boolean).slice(-2).join("/");
-    opt.textContent = `${tag} · ${time} · ${q} 问 · ${shortPath}`;
-    opt.title = loc.outDir;
-    if (loc.selected || loc.outDir === data.outDir) opt.selected = true;
-    sel.appendChild(opt);
+    if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+    renderBrowse();
+  } catch (e) {
+    alert("浏览失败: " + e.message);
   }
 }
 
-async function openBrowse({ inputPath, outDir, strictOutDir }) {
-  if (!inputPath) throw new Error("缺少 -chunks.jsonl 路径");
-  $("browse-md").value = inputPath;
+const TYPE_LABEL = { individual: "Individual", within_document_group: "教材内群", cross_document_group: "跨教材群" };
+const MR_LABEL = { accepted: "✅ 已接受", rejected: "🚫 已拒绝", edited: "✏️ 已编辑" };
 
-  $("browse-summary").textContent = "加载中…";
-  const data = await api("/api/browse", { inputPath, outDir, outDirStrict: strictOutDir === true });
-  data._inputPath = inputPath;
-  browseData = data;
-  renderBrowseResultLocations(data);
-  $("browse-layout").classList.remove("hidden");
-  $("browse-open-btn").classList.remove("hidden");
-  const kept = data.keptQuestions ?? data.totalQuestions;
-  const profile = data.profile || {};
-  const partsNote = data.parts && data.parts.rowCount ? ` · 运行中缓存 ${data.parts.chunkCount} 块/${data.parts.rowCount} 问` : "";
-  const tokNote = data.tokens
-    ? ` · tokens 共 ${fmtTok(data.tokens)}${data.tokens.missingUsage ? `（${data.tokens.missingUsage} 次调用未返回 usage 未计入）` : ""}`
-    : "";
-  const resultCount = Array.isArray(data.resultLocations) ? data.resultLocations.length : 0;
-  const resultNote = !Array.isArray(data.resultLocations)
-    ? " · 服务端为旧代码（结果位置下拉不可用，请重启 npm start 后刷新）"
-    : resultCount > 1
-      ? ` · 结果位置 ${resultCount} 个（当前：${data.outDir}）`
-      : "";
-  $("browse-summary").textContent = `${data.stem}：共 ${data.chunks.length} 块 · 保留 ${kept}/${data.totalQuestions} 问${tokNote}${
-    data.stats && data.stats.byComplexity ? ` · L1/L2/L3: ${data.stats.byComplexity.level1_individual?.generated || 0}/${data.stats.byComplexity.level2_pairwise?.generated || 0}/${data.stats.byComplexity.level3_multi_knowledge?.generated || 0}` : ""
-  }${resultNote}（问题来源：${data.questionsFrom === "all" ? "全部问题（含剔除）" : "仅保留问题"}）· 离线文件：${data.reviewPath}${data.auditPath ? ` · 审计报告：${data.auditPath}` : ""}${data.correctionPath ? ` · 自查修正报告：${data.correctionPath}` : ""}${data.statusPath ? ` · 精简状态：${data.statusPath}` : ""}${data.knowledgePath ? ` · 知识清单：${data.knowledgePath}` : ""}${data.planPath ? ` · 复杂度计划：${data.planPath}` : ""}${data.crossCheckPath ? ` · 跨块复核：${data.crossCheckPath}` : ""}${data.withinCheckPath ? ` · 块内复核：${data.withinCheckPath}` : ""}${data.pipelineRefPath ? ` · 十步参考：${data.pipelineRefPath}` : ""}${partsNote}`;
-  renderWorkflowStatus(data.workflow);
-  renderGaStats(data.stats);
-  renderChunkList();
-}
-
-/** 工作流状态条（Stage 4 人工审阅是默认终点；重合度复核/完成审阅为可选推进） */
-const WORKFLOW_LABELS = {
-  awaiting_manual_review: "待人工审阅（awaiting_manual_review）——候选问题已生成，请在下方逐问接受/拒绝/编辑",
-  overlap_audit_completed: "重合度复核已完成（overlap_audit_completed）——可继续人工审阅",
-  finalized: "已定稿（finalized）——人工审阅完成",
-};
-function renderWorkflowStatus(wf) {
-  const box = $("workflow-status");
-  if (!wf || !wf.status) {
-    box.textContent = "";
-    return;
+function qcFailReason(q) {
+  if (q.excludedBy === "format" || (q.formatCheck && q.formatCheck.ok === false)) {
+    return `格式自查：${q.exclusionReason || (q.formatCheck.hits || []).join("；")}`;
   }
-  const mr = wf.stages && wf.stages.manual_review;
-  const mrNote = mr ? ` · 审阅：接受 ${mr.accepted || 0} / 拒绝 ${mr.rejected || 0} / 编辑 ${mr.edited || 0} / 待审 ${mr.pending || 0}` : "";
-  const ov = wf.overlapAudit ? ` · 重合度复核：${wf.overlapAudit.scope === "within" ? "块内" : "跨块"} 判重 ${wf.overlapAudit.flagged}/${wf.overlapAudit.checked}` : "";
-  box.textContent = `工作流状态：${WORKFLOW_LABELS[wf.status] || wf.status}${mrNote}${ov} · 更新于 ${wf.updatedAt || "—"}`;
+  if (q.excludedBy === "formatLlm" || (q.formatLlm && q.formatLlm.keep === false)) {
+    return `格式自查（LLM）：${q.exclusionReason || q.formatLlm.issue || q.formatLlm.reason || ""}`;
+  }
+  if (q.excludedBy === "qCheck" || (q.qCheck && q.qCheck.keep === false)) {
+    const scorePart = q.qCheck && q.qCheck.score != null ? `score ${q.qCheck.score}/5 · ` : "";
+    return `Q 检查（质量分析）：${scorePart}${q.exclusionReason || (q.qCheck && q.qCheck.reason) || ""}`;
+  }
+  if (q.excludedBy === "overlapGlobal" || q.excludedBy === "overlap" || (q.qOverlapGlobal && q.qOverlapGlobal.keep === false)) {
+    const o = q.qOverlapGlobal || q.qOverlap || {};
+    return `重合度：${o.overlap != null ? o.overlap + "%" : ""}${o.reason ? " · " + o.reason : ""}`;
+  }
+  if (q.excludedBy === "manual") return "人工拒绝";
+  return null;
 }
 
-/** 单问人工审阅操作：accept / reject / edit（服务端落盘并重写统计与审阅文件） */
-async function reviewQuestion(id, action, question) {
-  const inputPath = $("browse-md").value.trim();
-  const outDir = browseData && browseData.outDir;
-  if (!inputPath || !outDir) throw new Error("缺少浏览上下文（inputPath/outDir）");
-  const r = await api("/api/question-review", { inputPath, outDir, id, action, question });
-  return r;
+function qcMatch(q, filter) {
+  const failed = q.excluded && ["format", "formatLlm", "qCheck", "overlapGlobal", "overlap", "manual"].includes(q.excludedBy);
+  if (filter === "failed") return failed;
+  if (filter === "format") return failed && (q.excludedBy === "format" || q.excludedBy === "formatLlm" || (q.formatCheck && q.formatCheck.ok === false) || (q.formatLlm && q.formatLlm.keep === false));
+  if (filter === "qcheck") return failed && (q.excludedBy === "qCheck" || (q.qCheck && q.qCheck.keep === false));
+  if (filter === "overlap") return failed && (q.excludedBy === "overlapGlobal" || q.excludedBy === "overlap" || (q.qOverlapGlobal && q.qOverlapGlobal.keep === false));
+  if (filter === "manual") return q.excludedBy === "manual";
+  if (filter === "passed") return !failed;
+  if (filter === "unchecked") return !q.qCheck;
+  return true;
 }
 
-/** GA pair 检查结果面板：各角度生成/保留/剔除/重合/抽样均分 + 抽样明细 */
-function renderGaStats(stats) {
-  const box = $("ga-stats");
+function renderBrowse() {
+  if (!browseData) return;
+  const type = $("browse-type").value;
+  const status = $("browse-status").value;
+  const qc = $("browse-qc").value;
+  const runF = $("browse-run").value;
+  let list = browseData.questions.filter((q) => {
+    if (type && q.generationType !== type) return false;
+    if (runF && (!q._origin || q._origin.run !== runF)) return false;
+    if (status === "kept" && q.excluded) return false;
+    if (status === "excluded" && !q.excluded) return false;
+    if (qc && !qcMatch(q, qc)) return false;
+    return true;
+  });
+  const qs = browseData.qcSummary || {};
+  $("qc-summary").textContent =
+    `质控汇总：格式自查未通过 ${qs.formatFailed || 0}（规则）+ ${qs.formatLlmFailed || 0}（LLM） · Q 检查未通过 ${qs.qCheckFailed || 0}（已跑 Q 检查的问题 ${qs.qChecked || 0}） · 重合度未通过 ${qs.overlapFailed || 0} · 人工拒绝 ${qs.manualRejected || 0}`;
+  $("workflow-status").textContent = `合并预览：${browseData.totalQuestions} 问（保留 ${browseData.keptQuestions}）· ${type ? "类型 " + type + " · " : ""}${qc ? "质控 " + qc + " · " : ""}当前显示 ${list.length} 问`;
+
+  const box = $("browse-list");
   box.innerHTML = "";
-  box.classList.toggle("hidden", !stats);
-  if (!stats) return;
-  const title = document.createElement("h4");
-  title.className = "ga-stats-title";
-  title.textContent = "检查统计";
-  box.appendChild(title);
-
-  const withinEx = stats.excludedByOverlap ?? 0;
-  const globalEx = stats.excludedByOverlapGlobal ?? 0;
-  const head = document.createElement("p");
-  head.className = "hint";
-  const mr = stats.manualReview;
-  head.textContent = `生成 ${stats.generated} 问 → 保留 ${stats.kept}（剔除 ${stats.excluded ?? 0}${stats.excludedByFormat ? `：格式(规则) ${stats.excludedByFormat}` : ""}${stats.excludedByFormatLlm ? `，格式(LLM) ${stats.excludedByFormatLlm}` : ""}${stats.excludedByQCheck ? `，Q 检查 ${stats.excludedByQCheck}` : ""}${stats.excludedByOrphan ? `，孤儿追问 ${stats.excludedByOrphan}` : ""}${stats.excludedByManual ? `，人工拒绝 ${stats.excludedByManual}` : ""}）${mr ? ` · 人工审阅：接受 ${mr.accepted || 0} / 拒绝 ${mr.rejected || 0} / 编辑 ${mr.edited || 0} / 待审 ${mr.pending || 0}` : ""}`;
-  box.appendChild(head);
-
-  // 重合度两种检查直接并列展示：块内自查 / 跨块自查
-  const ovTable = document.createElement("table");
-  ovTable.className = "stats-table";
-  ovTable.innerHTML = `
-    <thead><tr><th>重合度检查</th><th>已检查</th><th>判重</th><th>剔除</th></tr></thead>
-    <tbody>
-      <tr><td>块内自查</td><td>${stats.overlapChecked ?? 0}</td><td>${stats.overlapFlagged ?? 0}</td><td>${withinEx}</td></tr>
-      <tr><td>跨块自查</td><td>${stats.overlapGlobalChecked ?? 0}</td><td>${stats.overlapGlobalFlagged ?? 0}</td><td>${globalEx}</td></tr>
-    </tbody>`;
-  box.appendChild(ovTable);
-
-  if (stats.byComplexity) {
-    const cx = document.createElement("table");
-    cx.className = "stats-table";
-    cx.innerHTML = `<thead><tr><th>复杂度</th><th>生成</th><th>保留</th><th>剔除</th></tr></thead><tbody>${
-      Object.entries(stats.byComplexity).map(([k, v]) => `<tr><td>${k}</td><td>${v.generated}</td><td>${v.kept}</td><td>${v.excluded}</td></tr>`).join("")
-    }</tbody>`;
-    box.appendChild(cx);
-  }
-  const gaNames = Object.keys(stats.byGa || {});
-  if (gaNames.length) {
-    const table = document.createElement("table");
-    table.className = "stats-table";
-    table.innerHTML = `
-      <thead><tr><th>视角 (GA)</th><th>生成</th><th>保留</th><th>剔除</th><th>重合标记</th><th>抽样均分</th></tr></thead>
-      <tbody>
-        ${gaNames
-          .map(
-            (n) =>
-              `<tr><td>${esc(n)}</td><td>${stats.byGa[n].generated}</td><td>${stats.byGa[n].kept}</td><td>${stats.byGa[n].excluded}</td><td>${stats.byGa[n].overlapFlagged}</td><td>${stats.byGa[n].sampleAvg ?? "-"}</td></tr>`
-          )
-          .join("")}
-      </tbody>`;
-    box.appendChild(table);
-  }
-
-  const sc = stats.sampleCheck;
-  if (sc && sc.perChunk && sc.perChunk.length) {
-    const scHead = document.createElement("p");
-    scHead.className = "hint";
-    scHead.textContent = `抽样对比（${sc.model}）：抽 ${sc.sampledChunks}/${sc.totalChunks} 块，${sc.questionsScored} 问已评分，均分 ${sc.meanScore}/5，参考覆盖率 ${sc.coverageRate}%`;
-    box.appendChild(scHead);
-    const t = document.createElement("table");
-    t.className = "stats-table";
-    t.innerHTML = `
-      <thead><tr><th>块</th><th>本地问数</th><th>参考问数</th><th>均分</th><th>覆盖率</th></tr></thead>
-      <tbody>
-        ${sc.perChunk
-          .map(
-            (c) =>
-              `<tr><td>Chunk ${c.chunkIndex}</td><td>${c.localCount}</td><td>${c.referenceCount ?? "-"}</td><td>${c.error ? "✗ " + esc(c.error) : (c.meanScore ?? "-")}</td><td>${c.coverageRate === null || c.coverageRate === undefined ? "-" : c.coverageRate + "%"}</td></tr>`
-          )
-          .join("")}
-      </tbody>`;
-    box.appendChild(t);
-  } else {
-    const none = document.createElement("p");
-    none.className = "hint";
-    none.textContent = "尚无抽样对比结果（未启用 sampleCheck，或尚未跑处理流水线）。";
-    box.appendChild(none);
-  }
-}
-
-/** 紧凑标题：Chunk N - sections · GA: … - premises: …（与 server/util.js chunkHeadingLine 同规则） */
-function chunkTitle(c) {
-  const heads = [];
-  let fence = null;
-  for (const line of String(c.content || "").split("\n")) {
-    const t = line.trim();
-    if (fence) {
-      if (t.startsWith(fence)) fence = null;
-      continue;
-    }
-    const fm = /^(```+|~~~+)/.exec(t);
-    if (fm) {
-      fence = fm[1].slice(0, 3);
-      continue;
-    }
-    const m = /^#{1,6}\s+(.+)$/.exec(t);
-    if (m && heads.length < 12) {
-      // 标题里的行内公式降噪（与 server/util.js tidyHeading 同规则）：$\mathbf { C O _ { 2 } }$ → CO2
-      const h = m[1]
-        .trim()
-        .replace(/\$([^$]*)\$/g, (_, x) =>
-          x.replace(/\\(?:mathrm|mathbf|text|mathit|mathcal|bm|operatorname)\b\s*/g, "").replace(/[{}^_]/g, "").replace(/\\/g, "").replace(/\s+/g, "")
-        )
-        .replace(/\s+/g, " ")
-        .trim();
-      heads.push(h.length > 60 ? h.slice(0, 59) + "…" : h);
-    }
-  }
-  let sections;
-  if (heads.length) {
-    sections = heads.slice(0, 6).join(", ") + (heads.length > 6 ? " +" + (heads.length - 6) + " more headings" : "");
-  } else {
-    sections = String(c.summary || "").split(", ").pop().split(" > ").pop().trim() || "(untitled)";
-  }
-  const gas = Array.isArray(c.gas) && c.gas.length ? " · GA: " + c.gas.join("+") : "";
-  const premisePart = (c.premiseRefs || []).length ? " - premises: " + c.premiseRefs.map((r) => r.name).join(", ") : "";
-  return "Chunk " + c.index + " - " + sections + gas + premisePart + (c.skipGen ? " · ⏭ skip question generation" : "");
-}
-
-function renderChunkList() {
-  const list = $("chunk-list");
-  list.innerHTML = "";
-  const ROLE_BADGE = { overview: "聚合概览", results: "结果整体", intro: "引言", methods: "方法", backmatter: "附属·不生成", captions: "题注·不生成" };
-  for (const c of browseData.chunks) {
-    const kept = c.questions.filter((q) => !q.excluded).length;
-    const li = document.createElement("li");
-    li.dataset.index = c.index;
-    const head = document.createElement("div");
-    head.className = "chunk-item-title";
-    head.textContent = chunkTitle(c);
-    const meta = document.createElement("div");
-    meta.className = "chunk-item-meta";
-    const badges = [];
-    if (c.role && c.role !== "other" && ROLE_BADGE[c.role]) badges.push(ROLE_BADGE[c.role]);
-    if (c.knowledge && (c.knowledge.points || []).length) badges.push(`知识点 ${(c.knowledge.points || []).length}`);
-    if ((c.plan || {}).planItems && c.plan.planItems.length) badges.push(`规划项 ${c.plan.planItems.length}`);
-    if (Array.isArray(c.gas) && c.gas.length) badges.push("旧GA: " + c.gas.join("+"));
-    if (c.premise) badges.push(`前提 ${(c.premiseRefs || []).length} 条`);
-    const partN = c.questions.filter((q) => q.fromParts).length;
-    const tokStr = fmtTok(c.tokens);
-    meta.textContent = `${c.charLen} 字符 · 保留 ${kept}/${c.questions.length} 问${partN ? `（含运行中 ${partN}）` : ""}${tokStr ? ` · ${tokStr}` : ""}${badges.length ? " · " + badges.join(" · ") : ""}`;
-    li.appendChild(head);
-    li.appendChild(meta);
-    if (c.skipGen) li.classList.add("skip-gen");
-    li.addEventListener("click", () => showChunk(c.index));
-    list.appendChild(li);
-  }
-  if (browseData.chunks.length) showChunk(browseData.chunks[0].index);
-}
-
-function showChunk(index) {
-  const c = browseData.chunks.find((x) => x.index === index);
-  if (!c) return;
-  currentChunkIdx = index;
-  document.querySelectorAll("#chunk-list li").forEach((el) => el.classList.toggle("active", Number(el.dataset.index) === index));
-  const detail = $("chunk-detail");
-  detail.innerHTML = "";
-  const h = document.createElement("h3");
-  h.className = "chunk-detail-title";
-  h.textContent = chunkTitle(c);
-  const kept = c.questions.filter((q) => !q.excluded).length;
-  const meta = document.createElement("p");
-  meta.className = "hint";
-  const chunkTok = fmtTok(c.tokens);
-  meta.textContent = `${c.charLen} 字符 · 保留 ${kept}/${c.questions.length} 个问题（红色为未通过检查、已剔除）${chunkTok ? ` · 本块 tokens ${chunkTok}` : ""}`;
-  if (chunkTok && c.tokens && c.tokens.fromQuestions) meta.title = "由该块各问题分摊值合计（仅生成调用；本块的重合度/抽样调用见 -q-stats.json）";
-  else if (chunkTok) meta.title = "该块生成/追问/重合度/抽样调用的合计（含未分摊到问题上的部分）";
-  detail.appendChild(h);
-  detail.appendChild(meta);
-
-  // Step 1 知识清单 + Step 2–6 复杂度关系计划（折叠展示）
-  if (c.knowledge && (c.knowledge.points || []).length) {
-    const det = document.createElement("details");
-    det.className = "premise-box";
-    const sum = document.createElement("summary");
-    sum.textContent = `Step 1 知识清单（${c.knowledge.points.length} 个知识点，配额 ${c.knowledge.quota ?? "—"} · 来自 -q-knowledge.jsonl）`;
-    det.appendChild(sum);
-    if (c.knowledge.overview && (c.knowledge.overview.mainPurpose || c.knowledge.overview.scope)) {
-      const ov = document.createElement("p");
-      ov.className = "hint";
-      ov.textContent = `块概述：${c.knowledge.overview.mainPurpose || "—"}${c.knowledge.overview.scope ? ` · 范围：${c.knowledge.overview.scope}` : ""}${(c.knowledge.overview.mainTopics || []).length ? ` · 主题：${c.knowledge.overview.mainTopics.join("；")}` : ""}`;
-      det.appendChild(ov);
-    }
-    const kpTable = document.createElement("table");
-    kpTable.className = "stats-table";
-    kpTable.innerHTML = `
-      <thead><tr><th>ID</th><th>知识命题</th><th>类型</th><th>价值</th><th>普适性</th><th>定量地位</th></tr></thead>
-      <tbody>
-        ${(c.knowledge.points || [])
-          .map(
-            (kp) =>
-              `<tr><td>${kp.id}</td><td>${esc(kp.proposition)}</td><td>${kp.knowledgeType}</td><td>${kp.scientificSignificance}</td><td>${kp.generalizability}</td><td>${kp.quantitativeStatus}</td></tr>`
-          )
-          .join("")}
-      </tbody>`;
-    det.appendChild(kpTable);
-    if (c.plan && Array.isArray(c.plan.individualAssessments)) {
-      const cs = c.plan.candidateStatistics || {};
-      const planTitle = document.createElement("p");
-      planTitle.className = "hint";
-      planTitle.textContent = `复杂度关系规划：个体可问 ${cs.eligibleIndividualTargets ?? 0} · 候选对 ${cs.pairCandidates ?? 0}（4N 上限 ${cs.pairCandidateBudget ?? "—"}）· LLM 接受 ${cs.llmAcceptedPairs ?? 0} · 入图 ${cs.selectedPairs ?? 0}/${cs.selectedPairBudget ?? "—"} · 多知识组 ${cs.multiGroupCandidates ?? 0} · 批准组 ${cs.approvedGroups ?? 0}`;
-      det.appendChild(planTitle);
-      const aTable = document.createElement("table");
-      aTable.className = "stats-table";
-      aTable.innerHTML = `<thead><tr><th>知识目标</th><th>个体可问</th><th>价值</th><th>关系角色</th></tr></thead><tbody>${
-        c.plan.individualAssessments.map((a) => `<tr><td>${a.targetId}</td><td>${a.individualQuestionEligible ? "是" : "否"}</td><td>${a.individualQuestionValue}</td><td>${a.relationshipRole}</td></tr>`).join("")
-      }</tbody>`;
-      det.appendChild(aTable);
-      if ((c.plan.pairwiseRelations || []).length) {
-        const pTable = document.createElement("table");
-        pTable.className = "stats-table";
-        pTable.innerHTML = `<thead><tr><th>候选对</th><th>关系存在</th><th>图边</th><th>成对问题</th><th>类型</th></tr></thead><tbody>${
-          c.plan.pairwiseRelations.map((v) => `<tr><td>${v.candidateId}</td><td>${v.relationExists ? "是" : "否"}</td><td>${v.graphEligible ? "是" : "否"}</td><td>${v.pairwiseQuestionWorthy ? "是" : "否"}</td><td>${v.relationType || "—"}</td></tr>`).join("")
-        }</tbody>`;
-        det.appendChild(pTable);
-      }
-      if ((c.plan.integratedGroups || []).length) {
-        const gTable = document.createElement("table");
-        gTable.className = "stats-table";
-        gTable.innerHTML = `<thead><tr><th>多知识组</th><th>批准</th><th>目标</th><th>结构</th></tr></thead><tbody>${
-          c.plan.integratedGroups.map((g) => `<tr><td>${g.groupId}</td><td>${g.approved ? "是" : "否"}</td><td>${(g.approvedTargets || []).join(", ") || "—"}</td><td>${g.integrationStructure || "—"}</td></tr>`).join("")
-        }</tbody>`;
-        det.appendChild(gTable);
-      }
-    } else if ((c.plan || {}).planItems && c.plan.planItems.length) {
-      const planTitle = document.createElement("p");
-      planTitle.className = "hint";
-      planTitle.textContent = `旧版 Stage 2 视角规划（${c.plan.planItems.length} 个规划项）：`;
-      det.appendChild(planTitle);
-    }
-    detail.appendChild(det);
-  }
-
-  // 前文前提包（引用回溯，来自上游 md-chunks）：折叠显示
-  if (c.premise) {
-    const det = document.createElement("details");
-    det.className = "premise-box";
-    const sum = document.createElement("summary");
-    sum.textContent = `前文前提引用（${(c.premiseRefs || []).length} 条 · 引用回溯自更早块，生成问题时已注入）`;
-    det.appendChild(sum);
-    det.appendChild(mathPre("chunk-content", c.premise));
-    detail.appendChild(det);
-  }
-
-  detail.appendChild(mathPre("chunk-content", c.content));
-
-  const qh = document.createElement("h4");
-  qh.className = "chunk-q-title";
-  qh.textContent = `问题（保留 ${kept} / 总 ${c.questions.length}）`;
-  detail.appendChild(qh);
-  if (!c.questions.length) {
-    const none = document.createElement("p");
-    none.className = "hint";
-    none.textContent = "本块没有生成任何问题。";
-    detail.appendChild(none);
+  if (!list.length) {
+    box.innerHTML = '<p class="hint">（无匹配问题——调整筛选条件，或点上方按钮运行质控检查）</p>';
+    return;
   }
   const ol = document.createElement("ol");
   ol.className = "q-list";
-  // 成链判定：按 followTo 统计每个问题的追问轮数
-  const roundsOf = {};
-  for (const q of c.questions) {
-    if (q.followTo && roundsOf[q.followTo] !== undefined) roundsOf[q.id] = (roundsOf[q.followTo] || 0) + 1;
-  }
-  for (const q of c.questions) {
+  list.forEach((q, i) => {
     const li = document.createElement("li");
     li.className = "q-item" + (q.excluded ? " excluded" : "");
+    li.dataset.qid = q.id;
+
     const line = document.createElement("div");
-    if (q.fromParts) {
-      const partsBadge = document.createElement("span");
-      partsBadge.className = "from-parts-badge";
-      partsBadge.title = "来自运行中的分块缓存（尚未合并进最终产物）";
-      partsBadge.textContent = "运行中";
-      line.appendChild(partsBadge);
-    }
     const badge = document.createElement("span");
     badge.className = "ga-badge";
-    badge.textContent = q.complexityLevel ? `L${q.complexityLevel} ${q.complexityType || ""}` : q.perspective || q.gaPair || "general";
-    badge.title = q.complexityLevel ? "复杂度层级（Level 1/2/3；perspective/gaPair 仅为兼容别名）" : "旧产物：视角别名";
+    badge.textContent = TYPE_LABEL[q.generationType] || q.generationType;
     line.appendChild(badge);
-    if (q.knowledgeTargets && q.knowledgeTargets.length) {
-      const kt = document.createElement("span");
-      kt.className = "kt-chip";
-      kt.textContent = "目标: " + q.knowledgeTargets.join(", ");
-      kt.title = "该问题测试的知识目标 ID（Step 1 清单 / 复杂度 plan）";
-      line.appendChild(kt);
-    }
+    const src = document.createElement("span");
+    src.className = "hint";
+    src.textContent = q._origin ? ` [${q._origin.run}]` : "";
+    line.appendChild(src);
     if (q.manualReview) {
       const mr = document.createElement("span");
       mr.className = "mr-badge mr-" + q.manualReview;
-      mr.textContent = { accepted: "✅ 已接受", rejected: "🚫 已拒绝", edited: "✏️ 已编辑" }[q.manualReview] || q.manualReview;
+      mr.textContent = MR_LABEL[q.manualReview] || q.manualReview;
       line.appendChild(mr);
     }
-    if (q.turn === 2) {
-      const badge = document.createElement("span");
-      badge.className = "turn-badge";
-      badge.textContent = "追问" + (q.followKind && q.followKind !== "series" ? "·" + q.followKind : "");
-      line.appendChild(badge);
-    } else if (roundsOf[q.id]) {
-      const chip = document.createElement("span");
-      chip.className = "chain-chip";
-      chip.textContent = `成链 · 追问 ${roundsOf[q.id]} 轮`;
-      line.appendChild(chip);
+    if (q.excluded) {
+      const m = document.createElement("span");
+      m.className = "excluded-mark";
+      m.textContent = " ✗ 已剔除";
+      line.appendChild(m);
     }
     const span = document.createElement("span");
-    appendRenderedText(span, q.question);
+    span.textContent = " " + q.question;
     line.appendChild(span);
-    if (q.excluded) {
-      const mark = document.createElement("span");
-      mark.className = "excluded-mark";
-      const WHY = { format: "格式（规则）", formatLlm: "格式（LLM）", overlap: "重合度", overlapGlobal: "跨块重合度", orphan: "孤儿追问", manual: "人工拒绝" };
-      mark.textContent = ` ✗ 已剔除（${WHY[q.excludedBy] || "Q 检查"}）`;
-      line.appendChild(mark);
-    }
     li.appendChild(line);
+
+    // 质控结果行（失败原因直接列出）
+    const reason = qcFailReason(q);
     const chip = document.createElement("div");
     chip.className = "qcheck-chip";
     const parts = [];
-    const qc = q.qCheck;
-    parts.push(`Q 检查：${qc && qc.score ? `score ${qc.score}${qc.keep === false ? " ✗" : " ✓"}` : "未检查"}${qc && qc.reason ? " · " + qc.reason : ""}`);
-    if (q.qOverlap) {
-      const o = q.qOverlap;
-      parts.push(`重合度：${o.overlap}%${o.keep === false ? " ✗" : ""}${o.reason ? " · " + o.reason : ""}`);
-    }
-    if (q.qOverlapGlobal) {
-      const o = q.qOverlapGlobal;
-      parts.push(`跨块重合：${o.overlap}%${o.keep === false ? " ✗" : ""}${o.dupOfChunk != null ? `（雷同来自块 ${o.dupOfChunk}）` : ""}${o.reason ? " · " + o.reason : ""}`);
-    }
-    if (q.formatCheck && q.formatCheck.ok === false) {
-      parts.push(`格式：✗ ${(q.formatCheck.hits || []).join("；")}`);
-    }
-    if (q.formatLlm && q.formatLlm.keep === false) {
-      parts.push(`格式（LLM）：✗ ${q.formatLlm.issue ? q.formatLlm.issue + " · " : ""}${q.formatLlm.reason || ""}`);
-    }
-    if (q.sampleCheck) {
-      const s = q.sampleCheck;
-      parts.push(`抽样：${s.score}/5${s.covered === true ? " · 已覆盖" : s.covered === false ? " · 未覆盖" : ""}${s.reason ? " · " + s.reason : ""}`);
-    }
-    if (q.tokens && Number.isFinite(q.tokens.totalTokens)) {
-      parts.push(`tokens：${fmtNum(q.tokens.totalTokens)}（p ${fmtNum(q.tokens.promptTokens)} + c ${fmtNum(q.tokens.completionTokens)}）`);
-    }
+    if (reason) parts.push(`⚠ ${reason}`);
+    parts.push(`Q 检查：${q.qCheck && (q.qCheck.keep !== undefined || q.qCheck.score != null) ? (q.qCheck.keep === false ? "未通过" : "通过") : "未运行"}${q.qCheck && q.qCheck.reason ? " · " + q.qCheck.reason : ""}`);
+    if (q.formatCheck) parts.push(`格式：${q.formatCheck.ok === false ? "✗ " + (q.formatCheck.hits || []).join("；") : "✓"}`);
+    parts.push(`targets: ${(q.knowledgeTargets || []).join(", ") || "—"}`);
+    parts.push(`docs: ${(q.documentIds || []).join(", ")}`);
+    if (q.tokens && Number.isFinite(q.tokens.totalTokens)) parts.push(`tokens: ${q.tokens.totalTokens}`);
     chip.textContent = parts.join("　");
-    const tokPart = q.tokens && Number.isFinite(q.tokens.totalTokens);
-    if (tokPart) chip.title = "生成该问的调用 usage 均摊（该次调用 prompt+completion ÷ 产出问题数）";
     li.appendChild(chip);
-    // Stage 4 人工审阅按钮（生成完成后逐问接受/拒绝/编辑；服务端落盘并刷新统计）
-    if (q.id) {
-      const actions = document.createElement("div");
-      actions.className = "review-actions";
-      const mkBtn = (label, cls, fn) => {
-        const b = document.createElement("button");
-        b.className = "secondary mini " + cls;
-        b.type = "button";
-        b.textContent = label;
-        b.addEventListener("click", fn);
-        return b;
-      };
-      const rerender = async (msg) => {
-        const idx = currentChunkIdx;
-        try {
-          await openBrowse({ inputPath: $("browse-md").value.trim(), outDir });
-          $("browse-summary").textContent = msg;
-          if (idx !== null && idx !== undefined) showChunk(idx);
-        } catch (e) {
-          alert("刷新浏览失败: " + e.message);
-        }
-      };
-      actions.appendChild(
-        mkBtn("✓ 接受", "review-accept", async () => {
-          try {
-            const r = await reviewQuestion(q.id, "accept");
-            rerender(`${r.id} 已接受（保留 ${r.counts.kept}/${r.counts.total}）`);
-          } catch (e) {
-            alert("接受失败: " + e.message);
-          }
-        })
-      );
-      actions.appendChild(
-        mkBtn("✗ 拒绝", "review-reject", async () => {
-          try {
-            const r = await reviewQuestion(q.id, "reject");
-            rerender(`${r.id} 已拒绝（保留 ${r.counts.kept}/${r.counts.total}）`);
-          } catch (e) {
-            alert("拒绝失败: " + e.message);
-          }
-        })
-      );
-      actions.appendChild(
-        mkBtn("✏ 编辑", "review-edit", async () => {
-          const next = prompt("编辑问题文本（保持自包含、不引用来源文档）：", q.question);
-          if (next === null) return;
-          if (!next.trim()) return alert("问题文本不能为空");
-          try {
-            const r = await reviewQuestion(q.id, "edit", next.trim());
-            rerender(`${r.id} 已编辑并接受（保留 ${r.counts.kept}/${r.counts.total}）`);
-          } catch (e) {
-            alert("编辑失败: " + e.message);
-          }
-        })
-      );
-      li.appendChild(actions);
-    }
-    if (q.evidence && q.evidence.quote) {
-      const ev = document.createElement("div");
-      ev.className = "evidence-quote";
-      ev.appendChild(document.createTextNode(`证据 ${q.evidence.id}${q.evidence.auto ? "（自动定位）" : "（历史模型引用）"}：`));
-      appendRenderedText(ev, q.evidence.quote.slice(0, 160) + (q.evidence.quote.length > 160 ? "…" : ""));
-      li.appendChild(ev);
-    }
+
+    // 详情切换 + 审阅动作
+    const actions = document.createElement("div");
+    actions.className = "review-actions";
+    const mk = (label, fn) => {
+      const b = document.createElement("button");
+      b.className = "secondary mini";
+      b.type = "button";
+      b.textContent = label;
+      b.addEventListener("click", fn);
+      return b;
+    };
+    actions.appendChild(mk("🔎 单问详情", () => toggleDetail(q)));
+    actions.appendChild(mk("✓ 接受", async () => reviewAction(q, "accept")));
+    actions.appendChild(mk("✗ 拒绝", async () => reviewAction(q, "reject")));
+    actions.appendChild(mk("✏ 编辑", async () => {
+      const next = prompt("编辑问题（保持自包含、不引用来源文档）：", q.question);
+      if (next === null || !next.trim()) return;
+      reviewAction(q, "edit", next.trim());
+    }));
+    li.appendChild(actions);
+
+    if (selectedQId === q.id) li.appendChild(buildDetail(q));
     ol.appendChild(li);
-  }
-  detail.appendChild(ol);
+  });
+  box.appendChild(ol);
 }
 
-$("browse-btn").addEventListener("click", () =>
-  openBrowse({ inputPath: $("browse-md").value.trim() }).catch((e) =>
-    alert("浏览失败: " + e.message)
-  )
-);
-let currentChunkIdx = null;
-$("browse-render-math").addEventListener("change", () => {
-  if (browseData && currentChunkIdx !== null) showChunk(currentChunkIdx);
-});
+/** 单问详情面板：完整元数据 + 各教材来源上下文 + 质控结果。 */
+function buildDetail(q) {
+  const det = document.createElement("div");
+  det.className = "premise-box";
+  const info = [];
+  info.push(`id: ${q.id}`);
+  info.push(`generationType: ${q.generationType} · scope: ${q.scope}`);
+  info.push(`plan: ${q.planId || "—"}`);
+  if (q.groupId) info.push(`group: ${q.groupId}${q.groupTitle ? `（${q.groupTitle}）` : ""}`);
+  info.push(`知识目标: ${(q.knowledgeTargets || []).join(", ") || "—"}`);
+  info.push(`教材: ${(q.documentIds || []).join(", ") || "—"}`);
+  info.push(`chunks: ${(q.chunkRefs || []).map((c) => c.chunkId).join(", ") || "—"}`);
+  if (q.evidence && q.evidence.quote) info.push(`证据: ${q.evidence.quote}`);
+  if (q.tokens && Number.isFinite(q.tokens.totalTokens)) info.push(`tokens: ${q.tokens.totalTokens}（p ${q.tokens.promptTokens} + c ${q.tokens.completionTokens}）`);
+  const reason = qcFailReason(q);
+  if (reason) info.push(`⚠ 未通过原因: ${reason}`);
+  const head = document.createElement("p");
+  head.className = "hint";
+  head.textContent = info.join(" · ");
+  det.appendChild(head);
+  const scs = q.sourceContexts || [];
+  for (const sc of scs) {
+    const p = document.createElement("div");
+    p.className = "source-context";
+    p.innerHTML = `<b>${esc(sc.documentTitle || sc.documentId)}</b> · chunk ${esc(sc.chunkId)} · ${esc((sc.chapterPath || []).join(" > "))}${sc.truncated ? " · 截断" : ""}`;
+    const pre = document.createElement("pre");
+    pre.style.maxHeight = "240px";
+    pre.style.overflow = "auto";
+    pre.textContent = sc.content;
+    p.appendChild(pre);
+    det.appendChild(p);
+  }
+  if (!scs.length) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = "（无来源上下文记录——旧产物）";
+    det.appendChild(p);
+  }
+  return det;
+}
 
-$("browse-open-btn").addEventListener("click", () => {
-  if (browseData) api("/api/open-dir", { dir: browseData.outDir }).catch(() => {});
-});
+function toggleDetail(q) {
+  selectedQId = selectedQId === q.id ? null : q.id;
+  renderBrowse();
+  const el = document.querySelector(`[data-qid="${CSS.escape(q.id)}"]`);
+  if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+}
 
-// 结果位置下拉：选中旧/新结果后按该 outDir 重新浏览；刷新按最新结果重新发现。
-$("browse-result-select").addEventListener("change", () => {
-  const outDir = $("browse-result-select").value;
-  const inputPath = $("browse-md").value.trim();
-  if (!outDir || !inputPath) return;
-  openBrowse({ inputPath, outDir, strictOutDir: true }).catch((e) => alert("浏览失败: " + e.message));
-});
-$("browse-result-refresh-btn").addEventListener("click", () => {
-  const inputPath = $("browse-md").value.trim();
-  if (!inputPath) return alert("请先填写 -chunks.jsonl 路径");
-  openBrowse({ inputPath }).catch((e) => alert("浏览失败: " + e.message));
-});
-
-// 独立自查纠错：对当前浏览结果（或最新结果）执行一次格式拒绝 → chunk+GA 整块重跑 → 再自查。
-$("selfcorrect-run-btn").addEventListener("click", async () => {
-  const browsePath = $("browse-md").value.trim();
-  const firstFile = typeof fileRows === "function" ? (fileRows()[0] || "") : "";
-  const firstEntry = Array.isArray(entries) && entries[0] ? entries[0].inputPath : "";
-  const inputPath = browsePath || firstFile || firstEntry;
-  if (!inputPath) return alert("请先在任务区配置文件路径，或在浏览区选择 -chunks.jsonl");
-  const btn = $("selfcorrect-run-btn");
-  const useCurrent = !!(browseData && browseData._inputPath === inputPath);
-  const configuredOut = $("output-dir").value.trim();
-  const outDir = useCurrent ? browseData.outDir : configuredOut || $("browse-result-select").value || "";
-  btn.disabled = true;
-  const oldText = btn.textContent;
-  btn.textContent = "自查纠错运行中…";
-  $("browse-summary").textContent = "自查纠错运行中…（完成后自动刷新）";
+async function reviewAction(q, action, question) {
+  if (!q._origin) return alert("该问题无来源信息（旧产物），无法定位审阅");
   try {
-    const r = await api("/api/self-correct", {
-      inputPath,
-      outDir,
-      outDirStrict: !!outDir,
-      settings: currentSettings(),
-    });
-    await openBrowse({ inputPath, outDir: r.outDir, strictOutDir: true });
-    $("browse-summary").textContent += ` · 自查纠错报告：${r.correctionPath}（修正前 ${r.before.generated} 问 / 保留 ${r.before.kept} → 修正后 ${r.after.generated} 问 / 保留 ${r.after.kept}）`;
+    const r = await api("/api/question-review", { outDir: q._origin.outDir, run: q._origin.run, id: q.id, action, question });
+    $("browse-summary").textContent = `${r.id} ${action} 成功（该 run 保留 ${r.counts.kept}/${r.counts.total}）`;
+    await doBrowse();
+  } catch (e) {
+    alert("操作失败: " + e.message);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 质量控制运行按钮（format 即时 / qcheck、overlap 走 LLM）
+// ---------------------------------------------------------------------------
+function qcTargetOrigins() {
+  const runF = $("browse-run").value;
+  const origins = (browseData && browseData.origins) || [];
+  return runF ? origins.filter((o) => o.run === runF) : origins;
+}
+
+async function runQcAll(kind, btn) {
+  const targets = qcTargetOrigins();
+  if (!targets.length) return alert("请先浏览（添加目录并刷新）");
+  if (kind !== "format" && !confirm(`将对 ${targets.length} 个 run 运行 ${kind === "qcheck" ? "Q 检查（judge LLM 打分，低于阈值的问题将被剔除并给出原因）" : "重合度复核"}，确认？`)) return;
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "运行中…";
+  const agg = { checked: 0, flagged: 0, failures: [] };
+  try {
+    const originErrors = [];
+    for (const o of targets) {
+      $("qc-summary").textContent = `正在运行 ${kind}：${o.run} …`;
+      try {
+        const r = await api("/api/qc-run", { outDir: o.outDir, run: o.run, kind, settings: currentSettings() });
+        agg.checked += r.checked;
+        agg.flagged += r.flagged;
+        agg.failures.push(...r.failures);
+        if (r.checked === 0) originErrors.push(`${o.run}: 检查了 0 问`);
+      } catch (e) {
+        originErrors.push(`${o.run}: ${e.message}`);
+      }
+    }
+    if (originErrors.length) {
+      $("qc-summary").textContent = `${kind} 未完成——${originErrors.join("；")}`;
+      alert(`${kind} 未完成：\n${originErrors.join("\n")}`);
+    } else {
+      $("qc-summary").textContent = `${kind} 完成：检查 ${agg.checked} 问，未通过 ${agg.flagged}（原因已逐问列出，已自动切换到「未通过」筛选）`;
+    }
+    await doBrowse();
+    $("browse-qc").value = kind === "qcheck" ? "qcheck" : "failed";
+    renderBrowse();
+  } catch (e) {
+    alert(`${kind} 失败: ` + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+$("qc-format-btn").addEventListener("click", () => runQcAll("format", $("qc-format-btn")));
+$("qc-qcheck-btn").addEventListener("click", () => runQcAll("qcheck", $("qc-qcheck-btn")));
+$("qc-overlap-btn").addEventListener("click", () => runQcAll("overlap", $("qc-overlap-btn")));
+
+$("workflow-finalize-btn").addEventListener("click", async () => {
+  const runF = $("browse-run").value;
+  const targets = qcTargetOrigins();
+  if (!targets.length) return alert("请先浏览一个结果");
+  if (targets.length > 1) return alert("多个 run 合并预览时无法批量定稿——请先在「run 筛选」选择单个 run");
+  const o = targets[0];
+  try {
+    const r = await api("/api/workflow-finalize", { outDir: o.outDir, run: o.run });
+    alert(`审阅完成：reviewed ${r.counts.reviewed}/${r.counts.total}，工作流 → finalized`);
+    doBrowse();
+  } catch (e) {
+    alert("完成审阅失败: " + e.message);
+  }
+});
+
+$("selfcorrect-run-btn").addEventListener("click", async () => {
+  const targets = qcTargetOrigins();
+  if (!targets.length) return alert("请先浏览一个结果");
+  if (targets.length > 1) return alert("多个 run 合并预览时无法批量自查纠错——请先在「run 筛选」选择单个 run");
+  const o = targets[0];
+  const btn = $("selfcorrect-run-btn");
+  btn.disabled = true;
+  btn.textContent = "自查纠错运行中…";
+  try {
+    const r = await api("/api/self-correct", { outDir: o.outDir, run: o.run, settings: currentSettings() });
+    $("browse-summary").textContent = `自查纠错完成：${r.before.selfCheckRejected || 0} 问重跑 → 保留 ${r.keptQuestions}/${r.totalQuestions} · 报告 ${r.correctionPath}`;
+    await doBrowse();
   } catch (e) {
     alert("自查纠错失败: " + e.message);
   } finally {
     btn.disabled = false;
-    btn.textContent = oldText;
-  }
-});
-
-// 该文献重合度自查预览：只生成块内 + 跨块重合度自查提示词（零 LLM 调用）
-// 独立重合度复核：块内 / 跨块，只重查并更新剔除标记，不重跑问题生成。
-$("overlapcheck-run-btn").addEventListener("click", async () => {
-  const browsePath = $("browse-md").value.trim();
-  const firstFile = typeof fileRows === "function" ? (fileRows()[0] || "") : "";
-  const firstEntry = Array.isArray(entries) && entries[0] ? entries[0].inputPath : "";
-  const inputPath = browsePath || firstFile || firstEntry;
-  if (!inputPath) return alert("请先在任务区配置文件路径，或在浏览区选择 -chunks.jsonl");
-  const scope = $("overlapcheck-scope").value === "within" ? "within" : "global";
-  const scopeLabel = scope === "within" ? "块内" : "跨块";
-  const onlyFlagged = $("overlapcheck-only-flagged").checked;
-  const btn = $("overlapcheck-run-btn");
-  const oldText = btn.textContent;
-  const outDir = browseData && browseData._inputPath === inputPath
-    ? browseData.outDir
-    : $("output-dir").value.trim() || $("browse-result-select").value || "";
-  btn.disabled = true;
-  btn.textContent = `${scopeLabel}复核运行中…${scope === "within" && onlyFlagged ? "（仅已判重 chunk）" : ""}`;
-  $("browse-summary").textContent = `${scopeLabel}重合度复核运行中…（只检查，不重跑问题${scope === "within" && onlyFlagged ? "；仅复查已有重合 chunk" : ""}）`;
-  try {
-    const r = await api("/api/overlap-check", {
-      inputPath,
-      outDir,
-      outDirStrict: !!outDir,
-      scope,
-      onlyFlagged,
-      settings: currentSettings(),
-    });
-    await openBrowse({ inputPath, outDir: r.outDir, strictOutDir: true });
-    const report = r.withinCheckPath || r.crossCheckPath;
-    const range = r.onlyFlagged && r.totalChunks ? `，仅复查 ${r.checkedChunks}/${r.totalChunks} chunk` : "";
-    $("browse-summary").textContent += ` · ${scopeLabel}重合度复核报告：${report}（检查 ${r.checked}，判重 ${r.flagged}，保留 ${r.kept}，批次失败 ${r.errors}${range}）`;
-  } catch (e) {
-    alert(`${scopeLabel}重合度自查失败: ` + e.message);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = oldText;
-  }
-});
-
-$('pprev-btn').addEventListener('click', async () => {
-  const pathOut = $('pprev-path');
-  const box = $('pprev-box');
-  const text = $('pprev-text');
-  const inputPath = $('browse-md').value.trim();
-  if (!inputPath) return alert('请先在“浏览”区填写 -chunks.jsonl（或 md）路径');
-  // 立即展开预览框（大文献构建需要时间，避免看起来“点击没反应”）
-  box.classList.remove('hidden');
-  text.value = '生成中…';
-  box.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  pathOut.textContent = '生成中…';
-  try {
-    // 与当前浏览选中的结果目录一致；未浏览时由服务端按默认/最新规则处理
-    const outDir = browseData && browseData._inputPath === inputPath ? browseData.outDir : '';
-    const r = await api('/api/prompt-preview', {
-      inputPath,
-      outDir,
-      settings: currentSettings(), // 直传表单当前值：预览即时反映尚未自动保存的改动
-    });
-    text.value = r.markdown;
-    box.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    const ov = r.overlap ? ` · 重合度自查 ${r.overlap.enabled ? `开（阈值 ${r.overlap.threshold}%）` : "关"}` : "";
-    pathOut.textContent = `流程 ${r.flow}（${r.flowSource}）· ${r.chunkCount} 块 · ${(r.sections || []).length} 份提示词（块内 + 跨块）${ov} · 已写出：${r.path}`;
-  } catch (e) {
-    text.value = '提示词预览失败：' + e.message;
-    pathOut.textContent = '✗ ' + e.message;
-    box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    btn.textContent = "自查纠错（对当前 run）";
   }
 });
 
 // ---------------------------------------------------------------------------
-// 设置页提示词库：集中下拉预览全部运行时提示词（只读，零 LLM 调用）
+// 提示词库 / 预览
 // ---------------------------------------------------------------------------
-
-let promptLibrary = [];
-
-function renderPromptLibraryEntry(key) {
-  const item = promptLibrary.find((p) => p.key === key) || promptLibrary[0];
-  if (!item) {
-    $("prompt-lib-desc").textContent = "（提示词库为空）";
-    $("prompt-lib-text").value = "";
-    return;
-  }
-  $("prompt-lib-desc").textContent =
-    `${item.description}${item.stage ? ` 阶段：${item.stage}。` : ""}` +
-    `${item.status ? ` 状态：${item.status}。` : ""}` +
-    `${item.placeholders && item.placeholders.length ? ` 占位符：${item.placeholders.map((x) => `{{${x}}}`).join(" ")}。` : " 无运行时占位符。"}` +
-    `${item.editable ? " 该项可在上方编辑。" : " 该项为内置模板。"}`;
-  $("prompt-lib-text").value = item.content || "";
-  $("prompt-lib-summary").textContent = `${item.chars} 字符${item.editable ? " · 可编辑" : " · 内置"}`;
-}
-
 async function loadPromptLibrary() {
   try {
     const r = await api("/api/prompts", {});
-    promptLibrary = r.prompts || [];
     const sel = $("prompt-lib-select");
-    const prev = sel.value;
     sel.innerHTML = "";
-    for (const p of promptLibrary) {
+    for (const p of r.prompts) {
       const opt = document.createElement("option");
       opt.value = p.key;
       opt.textContent = p.title;
       sel.appendChild(opt);
     }
-    if (prev && promptLibrary.some((p) => p.key === prev)) sel.value = prev;
-    renderPromptLibraryEntry(sel.value);
+    const render = () => {
+      const item = r.prompts.find((p) => p.key === sel.value) || r.prompts[0];
+      if (!item) return;
+      $("prompt-lib-desc").textContent = `${item.description}${item.stage ? ` 阶段：${item.stage}。` : ""}${item.status ? ` 状态：${item.status}。` : ""} 占位符：${(item.placeholders || []).map((x) => `{{${x}}}`).join(" ") || "无"}。`;
+      $("prompt-lib-text").value = item.content || "";
+      $("prompt-lib-summary").textContent = `${item.chars} 字符`;
+    };
+    sel.addEventListener("change", render);
+    render();
   } catch (e) {
     $("prompt-lib-desc").textContent = "提示词库加载失败：" + e.message;
-    $("prompt-lib-text").value = "";
   }
 }
 
-$("prompt-lib-select").addEventListener("change", () => {
-  renderPromptLibraryEntry($("prompt-lib-select").value);
-});
-
-// ---------------------------------------------------------------------------
-// 目录/文件选择弹窗（服务端目录浏览；与 qa-r / q-a-factual 同款交互）
-// 目标：{ mode: "dir"|"file", input?, multi?, onChoose? }
-// ---------------------------------------------------------------------------
-
-let pickTarget = null;
-let pickCurrentDir = "";
-
-function joinDirPath(dir, name) {
-  return dir + (dir.endsWith("/") || dir.endsWith("\\") ? "" : "/") + name;
-}
-
-/** 路径写入输入框：同步设置 + 触发既有 change 监听（输出目录会因此自动重扫） */
-function setPickedPath(el, value) {
-  if (!el) return;
-  el.value = value;
-  scheduleSave();
-  el.dispatchEvent(new Event("change", { bubbles: true }));
-}
-
-/** 弹窗起始目录：优先沿用输入框中的路径（服务端会把文件路径归一为其所在目录） */
-function pickerStartDir(target) {
-  if (target.multi) {
-    const paths = fileRows();
-    if (paths.length) return paths[paths.length - 1]; // 连续多选通常从上一文件所在目录继续
-  }
-  const typed = target.input ? target.input.value.trim() : "";
-  if (typed) return typed;
-  return $("scan-root").value.trim() || $("output-dir").value.trim() || $("browse-md").value.trim() || "/";
-}
-
-async function loadPickDir(dir) {
-  const mode = pickTarget && pickTarget.mode === "dir" ? "dir" : "file";
+$("pprev-btn").addEventListener("click", async () => {
+  const outDir = $("out-dir").value.trim();
+  if (!outDir) return alert("请先填写输出目录");
   try {
-    const r = await api("/api/list-dir", { dir, mode });
-    pickCurrentDir = r.dir;
-    $("pick-path").value = r.dir;
-    const list = $("pick-list");
-    list.innerHTML = "";
-    if (r.parent !== null && r.parent !== undefined) {
-      const up = document.createElement("li");
-      up.className = "pick-item dir";
-      up.textContent = "📁 ..（上一级）";
-      up.addEventListener("click", () => loadPickDir(r.parent).catch(() => {}));
-      list.appendChild(up);
-    }
-    for (const d of r.dirs) {
-      const li = document.createElement("li");
-      li.className = "pick-item dir";
-      li.textContent = "📁 " + d;
-      li.addEventListener("click", () => loadPickDir(joinDirPath(r.dir, d)).catch(() => {}));
-      list.appendChild(li);
-    }
-    const files = r.chunksFiles || r.mdFiles || [];
-    for (const f of files) {
-      const li = document.createElement("li");
-      li.className = "pick-item file";
-      li.textContent = "📄 " + f;
-      li.addEventListener("click", () => onPickFile(r.dir, f));
-      list.appendChild(li);
-    }
-    if (!r.dirs.length && !files.length) {
-      const empty = document.createElement("li");
-      empty.className = "pick-item";
-      empty.textContent = mode === "dir" ? "（此目录没有子目录）" : "（此目录没有子目录或 -chunks.jsonl 文件）";
-      list.appendChild(empty);
-    }
-    if (r.fallback) {
-      $("pick-hint").textContent = `原路径不存在，已定位到最近的上级目录：${r.dir}`;
-    } else if (mode === "dir") {
-      $("pick-hint").textContent = `当前目录：${r.dir}（进入目标目录后点「选择当前目录」；隐藏目录与 "MinerU output" 已过滤）`;
-    } else {
-      $("pick-hint").textContent = `当前目录：${r.dir}（点 📁 进入子目录，点 📄 选择 -chunks.jsonl；隐藏目录与 "MinerU output" 已过滤）`;
-    }
-    return true;
+    const r = await api("/api/prompt-preview", { run: $("run-name").value.trim() || "preview", outDir, settings: currentSettings() });
+    $("pprev-path").textContent = "已写出：" + r.path;
   } catch (e) {
-    $("pick-hint").textContent = "✗ 读取目录失败：" + e.message;
-    return false;
-  }
-}
-
-/** 弹窗内点击某个 -chunks.jsonl */
-function onPickFile(baseDir, name) {
-  const full = joinDirPath(baseDir, name);
-  const target = pickTarget;
-  if (!target) return;
-  if (target.multi) {
-    // 连续多选：逐行追加，弹窗保持打开（与 qa-r 的 -qa.jsonl 多选一致）
-    const added = appendFileRow(full);
-    $("pick-hint").textContent = added
-      ? `✔ 已追加第 ${fileRows().length} 行：${name}（可继续选择，或点「关闭」）`
-      : `已在列表中（未重复添加）：${name}`;
-    return;
-  }
-  if (target.mode === "file" && target.input) {
-    setPickedPath(target.input, full);
-    const cb = target.onChoose;
-    closePicker();
-    if (typeof cb === "function") cb(full);
-    return;
-  }
-  $("pick-hint").textContent = `已选文件：${name}（目录选择模式下请点 📁 进入目标目录后按「选择当前目录」）`;
-}
-
-function openPicker(target) {
-  pickTarget = target;
-  const isDir = target.mode === "dir";
-  $("pick-choose-btn").classList.toggle("hidden", !isDir);
-  $("pick-hint").textContent = isDir
-    ? "点击 📁 进入子目录，进入目标目录后点「选择当前目录」。隐藏目录与 \"MinerU output\" 已过滤。"
-    : target.multi
-      ? "点击 📄 逐个追加 -chunks.jsonl（路径逐行追加，可连续多选）；点 📁 进入子目录。"
-      : "点击 📁 进入子目录，点击 📄 选择该 -chunks.jsonl 文件。隐藏目录与 \"MinerU output\" 已过滤。";
-  $("pick-modal").classList.remove("hidden");
-  loadPickDir(pickerStartDir(target)).catch(() => {});
-}
-
-function closePicker() {
-  $("pick-modal").classList.add("hidden");
-}
-
-$("pick-choose-btn").addEventListener("click", async () => {
-  if (!pickTarget || pickTarget.mode !== "dir" || !pickTarget.input) return;
-  const typed = $("pick-path").value.trim();
-  if (typed && typed !== pickCurrentDir) {
-    const ok = await loadPickDir(typed);
-    if (!ok) return; // 路径无效：保留弹窗，让用户修正
-  }
-  const chosen = pickCurrentDir;
-  if (!chosen) return;
-  setPickedPath(pickTarget.input, chosen);
-  const cb = pickTarget.onChoose;
-  closePicker();
-  if (typeof cb === "function") cb(chosen);
-});
-
-$("pick-root-btn").addEventListener("click", () => openPicker({ mode: "dir", input: $("scan-root") }));
-$("pick-outdir-btn").addEventListener("click", () => openPicker({ mode: "dir", input: $("output-dir") }));
-$("browse-pick-btn").addEventListener("click", () => openPicker({ mode: "file", input: $("browse-md") }));
-$("pick-files-btn").addEventListener("click", () => openPicker({ mode: "file", multi: true }));
-$("pick-close-btn").addEventListener("click", closePicker);
-$("pick-top-btn").addEventListener("click", () => loadPickDir("/").catch(() => {}));
-$("pick-go-btn").addEventListener("click", () => loadPickDir($("pick-path").value.trim()).catch(() => {}));
-$("pick-path").addEventListener("keydown", (e) => e.key === "Enter" && loadPickDir($("pick-path").value.trim()).catch(() => {}));
-$("pick-modal").addEventListener("click", (e) => {
-  if (e.target === $("pick-modal")) closePicker();
-});
-
-// ---------------------------------------------------------------------------
-// Stage 4 人工审阅：完成审阅（工作流 → finalized）
-// ---------------------------------------------------------------------------
-
-$("workflow-finalize-btn").addEventListener("click", async () => {
-  const inputPath = $("browse-md").value.trim();
-  const outDir = browseData && browseData.outDir;
-  if (!inputPath || !outDir) return alert("请先浏览一个结果目录");
-  try {
-    const r = await api("/api/workflow-finalize", { inputPath, outDir });
-    $("workflow-status").textContent = `工作流状态：finalized（审阅完成 ${r.counts.reviewed}/${r.counts.total} 问；保留 ${r.counts.kept}）· ${outDir}`;
-    alert(`审阅完成：已标记 ${r.counts.reviewed}/${r.counts.total} 问审阅过，工作流状态 → finalized`);
-  } catch (e) {
-    alert("完成审阅失败: " + e.message);
+    alert("预览失败: " + e.message);
   }
 });
 
 // ---------------------------------------------------------------------------
 // 初始化
 // ---------------------------------------------------------------------------
-
 async function loadAbout() {
   try {
     const a = await api("/api/about");
@@ -1648,9 +846,7 @@ async function loadAbout() {
     body.innerHTML = "";
     const flow = document.createElement("div");
     flow.className = "about-block";
-    const ft = document.createElement("b");
-    ft.textContent = "运行流程（按当前设置）";
-    flow.appendChild(ft);
+    flow.innerHTML = "<b>运行流程</b>";
     const ol = document.createElement("ol");
     ol.className = "about-flow";
     for (const line of a.flow) {
@@ -1660,53 +856,40 @@ async function loadAbout() {
     }
     flow.appendChild(ol);
     body.appendChild(flow);
-
-    const cx = document.createElement("div");
-    cx.className = "about-block";
-    const levels = (a.complexity && a.complexity.levels) || [];
-    cx.innerHTML =
-      `<b>复杂度层级</b>：[${levels.join(" / ")}] —— 三个独立生成分支；perspective/gaPair 仅为下游兼容别名。` +
-      ((a.complexity && a.complexity.note) ? `<br>${a.complexity.note}` : "");
-    body.appendChild(cx);
-
-    const files = document.createElement("details");
-    files.className = "about-files";
-    files.innerHTML = `<summary>项目文件（${a.files.length} 个，含大小与更新时间）</summary>`;
-    const ul = document.createElement("ul");
-    ul.className = "about-file-list";
-    for (const f of a.files) {
-      const li = document.createElement("li");
-      li.textContent = `${f.path}  （${f.size} B · ${f.mtime}）`;
-      ul.appendChild(li);
-    }
-    files.appendChild(ul);
-    body.appendChild(files);
+    const ga = document.createElement("div");
+    ga.className = "about-block";
+    ga.innerHTML = `<b>生成类型</b>：[${(a.ga.generationTypes || []).join(", ")}] —— ${a.ga.note}`;
+    body.appendChild(ga);
   } catch {
     $("about-body").textContent = "（加载失败）";
   }
 }
 
 async function init() {
-  document.querySelectorAll("input, textarea, select").forEach((el) => {
-    el.addEventListener("change", scheduleSave);
-  });
+  document.querySelectorAll("input, textarea, select").forEach((el) => el.addEventListener("change", scheduleSave));
   try {
     const r = await api("/api/info");
     defaults = r.defaults || {};
-    defaultGaPairs = defaults.perspectives || [];
     providers = r.providers || [];
-  } catch {
-    /* 忽略 */
-  }
+  } catch { /* 忽略 */ }
   try {
     const r = await api("/api/settings");
     applySettings(r.settings);
-  } catch {
-    /* 忽略 */
-  }
-  $("browse-render-math").checked = true; // 每次加载默认开启公式渲染（避免浏览器 reload 恢复旧状态）
+  } catch { /* 忽略 */ }
+  addCrossDocRow();
+  addCrossDocRow();
+  renderBrowseDirs();
   loadPromptLibrary();
   loadAbout();
+  try {
+    const st = await api("/api/status", {});
+    if (st.hasStop) {
+      $("process-btn").disabled = true;
+      $("stop-btn").classList.remove("hidden");
+      startPolling("");
+    }
+  } catch { /* 忽略 */ }
 }
 
+$("clear-log-btn").addEventListener("click", () => ($("process-log").innerHTML = ""));
 init();

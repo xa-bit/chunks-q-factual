@@ -16,7 +16,7 @@
 const fs = require("fs");
 const path = require("path");
 const { outputPaths } = require("./scanner");
-const { loadChunksInput, buildStats, loadQuestionRows } = require("./pipeline");
+const { buildStats, loadQuestionRows } = require("./pipeline");
 const { loadQuestionsFile, writeReviewFile } = require("./review");
 const { writeStatusFile } = require("./statusfile");
 const { nowIso } = require("./util");
@@ -34,7 +34,15 @@ function writeJsonl(file, list) {
 }
 
 /** 通用写回：按当前 rows 重写 q/q-all/stats/review/status + meta.workflow 审阅计数 */
-function writeBackReviewState({ paths, stem, inputPath, chunks, rows }) {
+function detectRun(outDir) {
+  try {
+    const found = fs.readdirSync(outDir).filter((f) => /-q-all\.jsonl$/i.test(f));
+    if (found.length) return found[0].replace(/-q-all\.jsonl$/i, "");
+  } catch { /* 忽略 */ }
+  return path.basename(outDir);
+}
+
+function writeBackReviewState({ paths, run, rows }) {
   const keptRows = rows.filter((r) => !r.excluded);
   const allGas = [...new Set(rows.map((r) => r.gaPair || r.perspective).filter(Boolean))];
   const oldStats = readJson(paths.stats, null);
@@ -44,8 +52,8 @@ function writeBackReviewState({ paths, stem, inputPath, chunks, rows }) {
   writeStatusFile(paths.status, rows, oldTokens || null);
   writeJsonl(paths.qAll, rows);
   writeJsonl(paths.q, keptRows);
-  fs.writeFileSync(paths.stats, JSON.stringify({ stem, createdAt: nowIso(), stats: fullStats }, null, 2), "utf8");
-  writeReviewFile(paths, { stem, inputPath, chunks, questions: rows, gaPairs: allGas, stats: fullStats });
+  fs.writeFileSync(paths.stats, JSON.stringify({ run, createdAt: nowIso(), stats: fullStats }, null, 2), "utf8");
+  writeReviewFile(paths, { run, rows, stats: fullStats });
 
   const oldMeta = readJson(paths.meta, {});
   const workflow = oldMeta.workflow && typeof oldMeta.workflow === "object"
@@ -62,7 +70,7 @@ function writeBackReviewState({ paths, stem, inputPath, chunks, rows }) {
   workflow.updatedAt = nowIso();
   const meta = {
     ...oldMeta,
-    counts: { stem, chunks: chunks.length, questions: rows.length, kept: keptRows.length, excluded: rows.length - keptRows.length },
+    counts: { run, questions: rows.length, kept: keptRows.length, excluded: rows.length - keptRows.length },
     workflow,
   };
   fs.writeFileSync(paths.meta, JSON.stringify(meta, null, 2), "utf8");
@@ -78,9 +86,10 @@ function writeBackReviewState({ paths, stem, inputPath, chunks, rows }) {
  * @param {"accept"|"reject"|"edit"} p.action
  * @param {string} [p.question] action=edit 时的新问题文本
  */
-function applyManualReview({ inputPath, outDir, id, action, question }) {
-  const { stem, chunkRows: chunks } = loadChunksInput(inputPath, () => {});
-  const paths = outputPaths(outDir, stem);
+function applyManualReview({ inputPath, outDir, run: runArg, id, action, question }) {
+  void inputPath;
+  const run = String(runArg || "").trim() || detectRun(outDir);
+  const paths = outputPaths(outDir, run);
   const { questions: rows } = loadQuestionRows(paths);
   if (!rows.length) throw new Error(`未找到问题生成记录：${paths.qAll}`);
   const row = rows.find((r) => r.id === id);
@@ -106,7 +115,7 @@ function applyManualReview({ inputPath, outDir, id, action, question }) {
   } else {
     throw new Error(`未知审阅操作：${action}`);
   }
-  const { fullStats, keptRows, workflow } = writeBackReviewState({ paths, stem, inputPath, chunks, rows });
+  const { fullStats, keptRows, workflow } = writeBackReviewState({ paths, run, rows });
   return {
     ok: true,
     id: row.id,
@@ -122,9 +131,10 @@ function applyManualReview({ inputPath, outDir, id, action, question }) {
 }
 
 /** 人工审阅完成：工作流状态 → finalized（手动审阅是合法终点，重合度复核为可选步骤） */
-function finalizeWorkflow({ inputPath, outDir }) {
-  const { stem, chunkRows: chunks } = loadChunksInput(inputPath, () => {});
-  const paths = outputPaths(outDir, stem);
+function finalizeWorkflow({ inputPath, outDir, run: runArg }) {
+  void inputPath;
+  const run = String(runArg || "").trim() || detectRun(outDir);
+  const paths = outputPaths(outDir, run);
   const { questions: rows } = loadQuestionRows(paths);
   if (!rows.length) throw new Error(`未找到问题生成记录：${paths.qAll}`);
   const oldMeta = readJson(paths.meta, {});

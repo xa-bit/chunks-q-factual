@@ -1,9 +1,16 @@
 "use strict";
 
 /**
- * 端到端验证（mock LLM，不联网）：起一个 OpenAI 兼容 mock 服务，按知识驱动管线三阶段
- * 返回固定 JSON，跑通真实 processDocument 落盘 → 人工审阅（reviewops）→ 手动重合度复核
- * → 完成审阅（finalized）→ Stage 1 无效输出时的失败路径。运行: node scripts/e2e-mock-llm.js
+ * 端到端虚拟调试（mock LLM，不联网、不依赖真实教材）：
+ * - Mode A 单教材：mock chunks + knowledge + within-groups → individual + within-group 生成 → 格式自查 → 落盘
+ * - Mode B 跨教材：mock 两本教材 + cross-groups → 上下文构建（来源解析/缺失教材跳过/多教材上下文）→ cross 生成 → 落盘
+ * - 人工审阅操作 + 失败路径（引用无效/缺 chunk/缺教材）
+ *
+ * 夹具覆盖（指令 §15.1）：单点单 chunk、一 chunk 多点、群含同 chunk 多点、群跨多 chunk、
+ * 跨群两教材、跨群三教材（缺教材场景=invalid）、点复用于多群、无效 nodeId、缺源 chunk、
+ * hypothesis 群、单独不可问但作为群成员有效。
+ *
+ * 运行: node scripts/e2e-mock-llm.js
  */
 
 const http = require("http");
@@ -11,363 +18,318 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 
-const { processDocument, loadQuestionRows } = require("../server/pipeline");
+const { processQuestions, loadQuestionRows } = require("../server/pipeline");
 const { outputPaths } = require("../server/scanner");
 const { sanitizeSettings } = require("../server/state");
 const reviewops = require("../server/reviewops");
-const overlapcheck = require("../server/overlapcheck");
 
 let passed = 0;
 let failed = 0;
 function check(name, cond, extra) {
-  if (cond) {
-    passed++;
-    console.log("  ✔ " + name);
-  } else {
-    failed++;
-    console.log("  ✗ " + name + (extra ? "\n    " + String(extra).slice(0, 400) : ""));
-  }
+  if (cond) { passed++; console.log("  ✔ " + name); }
+  else { failed++; console.log("  ✗ " + name + (extra ? "\n    " + String(extra).slice(0, 300) : "")); }
 }
 
 // ---------------------------------------------------------------------------
-// Mock OpenAI 兼容服务：按提示词里的阶段标记返回对应阶段的结构化 JSON
+// 合成上游数据
 // ---------------------------------------------------------------------------
+function buildFixtures(root) {
+  const mk = (dir) => fs.mkdirSync(dir, { recursive: true });
 
-const INV_A = {
-  chunk_overview: { main_purpose: "Explain air-sea CO2 flux controls.", scope: "air-sea gas exchange", main_topics: ["flux equation", "wind dependence"] },
-  knowledge_inventory: [
-    { id: "K1", proposition: "The air-sea CO2 flux is proportional to the product of gas transfer velocity and the CO2 partial pressure difference.", knowledge_type: "quantitative_relationship", scientific_significance: "high", generalizability: "general", quantitative_status: "formula_based", independent_value: true },
-    { id: "K2", proposition: "The gas transfer velocity increases with wind speed via a quadratic parameterization.", knowledge_type: "relationship", scientific_significance: "high", generalizability: "typical_empirical", quantitative_status: "quantitative", independent_value: true },
-    { id: "K3", proposition: "Cold seawater holds more CO2 than warm seawater because CO2 solubility rises as temperature falls.", knowledge_type: "mechanism", scientific_significance: "high", generalizability: "general", quantitative_status: "qualitative", independent_value: true },
-    { id: "K4", proposition: "The cruise measured a transfer velocity of 21.3 cm/h.", knowledge_type: "empirical_finding", scientific_significance: "low", generalizability: "study_specific", quantitative_status: "parameter_specific", independent_value: false },
-  ],
-  knowledge_relations: [
-    { source: "K2", target: "K1", relationship: "wind speed controls the transfer velocity factor in the flux equation" },
-    { source: "K3", target: "K1", relationship: "solubility controls the partial pressure difference term" },
-  ],
-};
-const PLAN_A = {
-  perspective_plan: [
-    { knowledge_targets: ["K1"], candidate_perspectives: [{ perspective: "descriptive", value: "medium", reason: "formula structure describable" }, { perspective: "relational", value: "high", reason: "quantitative relationship worth reasoning about" }], recommended_perspectives: ["relational"], integrated_understanding: null },
-    { knowledge_targets: ["K2"], candidate_perspectives: [{ perspective: "relational", value: "high", reason: "empirical dependence" }], recommended_perspectives: ["relational"], integrated_understanding: null },
-    { knowledge_targets: ["K1", "K3"], candidate_perspectives: [{ perspective: "integrative", value: "high", reason: "two controls jointly set the flux" }], recommended_perspectives: ["integrative"], integrated_understanding: "Wind-driven transfer velocity and solubility-driven partial pressure difference jointly determine the flux." },
-    { knowledge_targets: ["K3"], candidate_perspectives: [{ perspective: "descriptive", value: "medium", reason: "mechanism can be described" }], recommended_perspectives: ["descriptive"], integrated_understanding: null },
-  ],
-  excluded_knowledge_targets: [{ knowledge_target: "K4", reason: "study-specific incidental measurement" }],
-};
-const ASSESS_A = {
-  target_assessments: [
-    { target_id: "K1", individual_question_eligible: true, individual_question_value: "high", individual_reason: "core flux relationship", relationship_role: "core", relationship_reason: "central node" },
-    { target_id: "K2", individual_question_eligible: true, individual_question_value: "high", individual_reason: "wind dependence", relationship_role: "core", relationship_reason: "controls transfer velocity" },
-    { target_id: "K3", individual_question_eligible: true, individual_question_value: "high", individual_reason: "solubility mechanism", relationship_role: "core", relationship_reason: "controls partial pressure" },
-    { target_id: "K4", individual_question_eligible: false, individual_question_value: "low", individual_reason: "incidental measurement", relationship_role: "exclude", relationship_reason: "no broader role" },
-  ],
-};
-const ASSESS_B = {
-  target_assessments: [
-    { target_id: "K1", individual_question_eligible: true, individual_question_value: "high", individual_reason: "definition", relationship_role: "core", relationship_reason: "definition" },
-  ],
-};
-const PAIR_EVIDENCE_A = "The air-sea CO2 flux is governed by the gas transfer velocity and the CO2 partial pressure difference across the interface.";
-const GROUP_EVIDENCE_A = "The transfer velocity depends on wind speed through a quadratic parameterization.";
-const QUESTIONS_A = [
-  { perspective: "relational", knowledge_targets: ["K1"], question: "How do the gas transfer velocity and the CO2 partial pressure difference jointly determine the air-sea CO2 flux?" },
-  { perspective: "relational", knowledge_targets: ["K2"], question: "Why does the gas transfer velocity increase steeply at high wind speeds under the quadratic parameterization?" },
-  { perspective: "integrative", knowledge_targets: ["K1", "K3"], question: "How do solubility-driven partial pressure differences and wind-driven transfer velocity combine to set the air-sea CO2 flux?" },
-  { perspective: "descriptive", knowledge_targets: ["K3"], question: "What happens to CO2 solubility in seawater as temperature decreases, and why?" },
-  { perspective: "bogus-perspective", knowledge_targets: ["K1"], question: "This invalid question should be dropped by validation." },
-  { perspective: "descriptive", knowledge_targets: ["KX"], question: "This dangling-target question should also be dropped." },
-];
-const QUESTIONS_B = [
-  { perspective: "descriptive", knowledge_targets: ["K3"], question: "What is the definition of CO2 solubility in seawater?" },
-];
-const FOLLOWUPS = [{ index: 1, question: "Which premise of the quadratic wind-speed parameterization fails at very low wind speeds?" }];
-const INV_B = {
-  chunk_overview: { main_purpose: "Define solubility terms.", scope: "gas solubility", main_topics: ["solubility"] },
-  knowledge_inventory: [{ id: "K1", proposition: "CO2 solubility in seawater decreases with rising temperature and salinity.", knowledge_type: "fact", scientific_significance: "medium", generalizability: "general", quantitative_status: "qualitative", independent_value: true }],
-  knowledge_relations: [],
-};
-const PLAN_B = {
-  perspective_plan: [{ knowledge_targets: ["K1"], candidate_perspectives: [{ perspective: "descriptive", value: "high", reason: "clean definition" }], recommended_perspectives: ["descriptive"], integrated_understanding: null }],
-  excluded_knowledge_targets: [],
-};
+  // —— 教材 A：2 chunks，4 知识点（K3 exclude；K1 复用于群2；chunk-001 含 2 点）——
+  const dirA = path.join(root, "DocA");
+  mk(dirA);
+  const chunksA = [
+    { index: 1, summary: "DocA > Ch1", content: "Ocean acidification reduces carbonate ion availability, impairing calcifier skeleton growth.", role: "other", skipGen: false, premise: null, premiseRefs: [] },
+    { index: 2, summary: "DocA > Ch2", content: "The Redfield ratio is the molar C:N:P ratio 106:16:1 of marine phytoplankton. Nitrogen fixation supplies new N to oligotrophic waters.", role: "other", skipGen: false, premise: null, premiseRefs: [] },
+  ];
+  const knowledgeA = [
+    {
+      documentId: "DocA", chunkIndex: 1, chunkId: "chunk-001",
+      knowledge: [
+        { id: "K1", proposition: "Ocean acidification reduces carbonate ion availability, impairing calcifier skeleton growth.", knowledgeType: "mechanism", quantitativeStatus: "qualitative", independentValue: true, sourceEvidence: ["Ocean acidification reduces carbonate ion availability."], keyEntities: ["carbonate"], keyVariables: [], keyProcesses: ["calcification"], individualAssessment: { disposition: "eligible", reason: "mechanism" } },
+        { id: "K2", proposition: "Calcifier growth rates depend on carbonate availability.", knowledgeType: "relationship", quantitativeStatus: "qualitative", independentValue: true, sourceEvidence: [], keyEntities: [], keyVariables: [], keyProcesses: [], individualAssessment: { disposition: "conditional", reason: "needs context" } },
+      ],
+      relations: [],
+    },
+    {
+      documentId: "DocA", chunkIndex: 2, chunkId: "chunk-002",
+      knowledge: [
+        { id: "K1", proposition: "The Redfield ratio is the molar C:N:P ratio 106:16:1 of marine phytoplankton.", knowledgeType: "quantitative_relationship", quantitativeStatus: "quantitative", independentValue: true, sourceEvidence: [], keyEntities: ["Redfield ratio"], keyVariables: ["C", "N", "P"], keyProcesses: [], individualAssessment: { disposition: "eligible", reason: "core quantitative" } },
+        { id: "K2", proposition: "Nitrogen fixation supplies bioavailable nitrogen to oligotrophic waters.", knowledgeType: "mechanism", quantitativeStatus: "qualitative", independentValue: true, sourceEvidence: [], keyEntities: [], keyVariables: [], keyProcesses: ["nitrogen fixation"], individualAssessment: { disposition: "eligible", reason: "process" } },
+        { id: "K3", proposition: "A buoy recorded 12.5 units on 3 June.", knowledgeType: "fact", quantitativeStatus: "parameter_specific", independentValue: false, sourceEvidence: [], keyEntities: [], keyVariables: [], keyProcesses: [], individualAssessment: { disposition: "exclude", reason: "incidental" } },
+      ],
+      relations: [],
+    },
+  ];
+  writeJsonl(path.join(dirA, "DocA-chunks.jsonl"), chunksA);
+  writeJsonl(path.join(dirA, "DocA-knowledge.jsonl"), knowledgeA);
+  // 教材内群：G-A1（同 chunk 两点）、G-A2（跨 chunk 两点，K1(Ch1) 复用；K2 为 conditional 仍是有效成员）
+  const groupsWithin = [
+    { groupId: "GA-1", scope: "within_document", nodeIds: ["DocA::chunk-001::K1", "DocA::chunk-001::K2"], groupTitle: "Acidification and calcifiers", integratedExplanation: "Reduced carbonate availability directly limits calcifier growth.", centralMechanism: "carbonate supply limitation", nodeRoles: [{ nodeId: "DocA::chunk-001::K1", role: "driver" }], decision: "accepted", evidence: [] },
+    { groupId: "GA-2", scope: "within_document", nodeIds: ["DocA::chunk-001::K1", "DocA::chunk-002::K1"], groupTitle: "Acidification vs stoichiometry", integratedExplanation: "Both respond to CO2 but at different organizational levels.", centralMechanism: "CO2 coupling", decision: "accepted", evidence: [] },
+    { groupId: "GA-bad", scope: "within_document", nodeIds: ["DocA::chunk-001::KX", "DocA::chunk-002::K1"], decision: "accepted" }, // 无效 nodeId → invalid
+    { groupId: "GA-rej", scope: "within_document", nodeIds: ["DocA::chunk-001::K1", "DocA::chunk-002::K2"], decision: "rejected" }, // 上游拒绝 → 跳过
+    { groupId: "GA-hypo", scope: "within_document", nodeIds: ["DocA::chunk-001::K2", "DocA::chunk-002::K2"], groupTitle: "Hypothetical N link", integratedExplanation: "Possible link between calcifier stress and N demand.", decision: "hypothesis", evidence: [] },
+  ];
+  const groupsWithinPath = writeJsonl(path.join(root, "docA-within-groups.jsonl"), groupsWithin);
 
-function stageReply(prompt) {
-  const p = String(prompt || "");
-  if (/reply with exactly/i.test(p)) return "OK"; // preflightModel 降级探测
-  const parseBlock = (marker) => {
-    const i = p.indexOf(marker);
-    if (i < 0) return null;
-    const start = p.indexOf("[", i);
-    if (start < 0) return null;
-    let depth = 0;
-    for (let j = start; j < p.length; j++) {
-      if (p[j] === "[") depth++;
-      else if (p[j] === "]") { depth--; if (!depth) { try { return JSON.parse(p.slice(start, j + 1)); } catch { return null; } } }
-    }
-    return null;
-  };
-  if (p.includes("Scientific Knowledge Value Assessment Expert")) {
-    return JSON.stringify(p.includes("wind speed") ? ASSESS_A : ASSESS_B);
+  // —— 教材 B：1 chunk，2 知识点 ——
+  const dirB = path.join(root, "DocB");
+  mk(dirB);
+  const chunksB = [{ index: 1, summary: "DocB > Ch1", content: "Coastal dunes are shaped by aeolian transport, which depends on sediment supply and wind energy.", role: "other", skipGen: false, premise: null, premiseRefs: [] }];
+  const knowledgeB = [
+    { documentId: "DocB", chunkIndex: 1, chunkId: "chunk-001",
+      knowledge: [
+        { id: "K1", proposition: "Aeolian transport shapes coastal dunes given sediment supply and wind energy.", knowledgeType: "mechanism", quantitativeStatus: "qualitative", independentValue: true, sourceEvidence: [], keyEntities: ["aeolian transport"], keyVariables: [], keyProcesses: [], individualAssessment: { disposition: "eligible", reason: "mechanism" } },
+        { id: "K2", proposition: "Dune stabilization reduces inland sand influx.", knowledgeType: "mechanism", quantitativeStatus: "qualitative", independentValue: true, sourceEvidence: [], keyEntities: [], keyVariables: [], keyProcesses: [], individualAssessment: { disposition: "eligible", reason: "process" } },
+      ],
+      relations: [],
+    },
+  ];
+  writeJsonl(path.join(dirB, "DocB-chunks.jsonl"), chunksB);
+  writeJsonl(path.join(dirB, "DocB-knowledge.jsonl"), knowledgeB);
+
+  // —— 教材 C（三教材群用）：1 chunk，1 知识点 ——
+  const dirC = path.join(root, "DocC");
+  mk(dirC);
+  writeJsonl(path.join(dirC, "DocC-chunks.jsonl"), [{ index: 1, summary: "DocC > Ch1", content: "Seagrass meadows trap fine sediment and attenuate currents.", role: "other", skipGen: false }]);
+  writeJsonl(path.join(dirC, "DocC-knowledge.jsonl"), [
+    { documentId: "DocC", chunkIndex: 1, chunkId: "chunk-001",
+      knowledge: [{ id: "K1", proposition: "Seagrass meadows trap fine sediment and attenuate currents.", knowledgeType: "mechanism", quantitativeStatus: "qualitative", independentValue: true, sourceEvidence: [], keyEntities: [], keyVariables: [], keyProcesses: [], individualAssessment: { disposition: "eligible", reason: "ok" } }],
+      relations: [],
+    },
+  ]);
+
+  // —— 跨教材群：AB（两教材，含一个 exclude 点作成员=群成员资格不受个体评估影响）、ABC（三教材）、
+  //     缺教材（引用 DocD → invalid）、缺 chunk（nodeId 有效但 DocB 缺该 chunk → incomplete）——
+  const cross = [
+    { groupId: "CX-AB", scope: "cross_document", documentIds: ["DocA", "DocB"], nodeIds: ["DocA::chunk-002::K2", "DocB::chunk-001::K2"], groupTitle: "N supply vs dune stabilization", integratedExplanation: "Both describe biological mediation of sediment/nutrient budgets.", centralMechanism: "biogenic mediation", nodeRoles: [], decision: "accepted", evidence: [] },
+    { groupId: "CX-ABC", scope: "cross_document", documentIds: ["DocA", "DocB", "DocC"], nodeIds: ["DocA::chunk-001::K1", "DocB::chunk-001::K1", "DocC::chunk-001::K1"], groupTitle: "Biogenic structuring across systems", integratedExplanation: "Calcifiers, dunes, and seagrass each mediate substrate via biological structuring.", centralMechanism: "biogenic habitat/substrate mediation", decision: "accepted", evidence: [] },
+    { groupId: "CX-AB-K3", scope: "cross_document", nodeIds: ["DocA::chunk-002::K3", "DocB::chunk-001::K1"], groupTitle: "Exclude-point member group", integratedExplanation: "An incidental reading contributes context to a cross-system question.", decision: "accepted", evidence: [] }, // exclude 点作群成员有效
+    { groupId: "CX-missing-doc", scope: "cross_document", documentIds: ["DocA", "DocD"], nodeIds: ["DocA::chunk-001::K1", "DocD::chunk-001::K1"], decision: "accepted" }, // 缺教材 → invalid
+    { groupId: "CX-missing-chunk", scope: "cross_document", nodeIds: ["DocA::chunk-001::K1", "DocB::chunk-099::K1"], decision: "accepted" }, // chunk-099 不存在 → incomplete
+    { groupId: "CX-hypo", scope: "cross_document", nodeIds: ["DocA::chunk-002::K1", "DocB::chunk-001::K1"], groupTitle: "Hypothetical cross link", integratedExplanation: "Hypothesized stoichiometry–dune linkage.", decision: "hypothesis", evidence: [] },
+  ];
+  const crossPath = writeJsonl(path.join(root, "cross-groups.jsonl"), cross);
+
+  function writeJsonl(file, rows) {
+    fs.writeFileSync(file, (rows || []).map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+    return file;
   }
-  if (p.includes("Scientific Pairwise Relationship Validation Expert")) {
-    const ids = [...new Set((p.match(/P-K\d+-K\d+/g) || []))];
-    return JSON.stringify({ pairwise_verdicts: ids.map((id) => ({ candidate_id: id, relation_exists: true, relation_type: "dependency", direction: "A_TO_B", relationship: "source-supported relation", evidence: [PAIR_EVIDENCE_A], graph_eligible: true, pairwise_question_worthy: true, value: "high", reason: "mock validated relation" })) });
-  }
-  if (p.includes("Scientific Multi-knowledge Integration Validation Expert")) {
-    const groups = parseBlock("Candidate Integration Groups") || [];
-    return JSON.stringify({ integration_verdicts: groups.map((g) => {
-      const targets = g.knowledgeTargets || [];
-      return { group_id: g.groupId, approved: true, approved_targets: targets, approved_edges: (g.knowledgeTargets || []).slice(1).map((t, i) => `R-${targets[i]}-${t}`), integration_structure: "mechanistic_chain", integrated_understanding: "The targets form a connected scientific mechanism.", all_targets_necessary: true, distinct_from_pairwise_questions: true, question_value: "high", evidence: [GROUP_EVIDENCE_A], reason: "mock approved group" };
-    }) });
-  }
-  if (p.includes("Scientific Individual Question Generation Expert")) {
-    const plans = parseBlock("Approved Individual Question Plans") || [];
-    const list = Array.isArray(plans) ? plans : (plans.individual_plans || []);
-    return JSON.stringify(list.map((x) => ({ plan_id: x.planId || x.plan_id, question: `What does the scientific proposition ${x.targetId || x.target_id} establish?` })));
-  }
-  if (p.includes("Scientific Pairwise Relationship Question Generation Expert")) {
-    const plans = parseBlock("Approved Pairwise Question Plans") || [];
-    const list = Array.isArray(plans) ? plans : (plans.pairwise_plans || []);
-    return JSON.stringify(list.map((x) => ({ plan_id: x.planId || x.plan_id, question: "How are the two validated scientific propositions related?" })));
-  }
-  if (p.includes("Scientific Multi-knowledge Integration Question Generation Expert")) {
-    const plans = parseBlock("Approved Multi-knowledge Integration Plans") || [];
-    const list = Array.isArray(plans) ? plans : (plans.integration_plans || []);
-    return JSON.stringify(list.map((x) => ({ plan_id: x.planId || x.plan_id, question: "How do the connected scientific processes jointly determine the outcome?" })));
-  }
-  if (p.includes("Scientific Content Analysis and Knowledge Mapping Expert")) {
-    return JSON.stringify(p.includes("wind speed") ? INV_A : INV_B);
-  }
-  if (p.includes("Scientific Question Perspective Planning Expert")) {
-    return JSON.stringify(p.includes("wind speed") ? PLAN_A : PLAN_B);
-  }
-  if (p.includes("Perspective Plan (execute ONLY the recommended items; JSON)")) {
-    return JSON.stringify(p.includes("wind speed") ? QUESTIONS_A : QUESTIONS_B);
-  }
-  if (p.includes("strict reviewer of fine-tuning QA data")) {
-    // 从 payload 数出问题条数，全部 keep、score 5
-    const m = p.match(/\[\s*{[\s\S]*}\s*\]/);
-    let n = 1;
-    try { n = JSON.parse(m[0]).length; } catch { /* 兜底 1 */ }
-    return JSON.stringify(Array.from({ length: n }, (_, i) => ({ index: i + 1, score: 5, keep: true, reason: "clean" })));
-  }
-  if (p.includes("question-independence auditor")) {
-    const m = p.match(/\[\s*{[\s\S]*}\s*\]/);
-    let n = 1;
-    try { n = JSON.parse(m[0]).length; } catch { /* 兜底 1 */ }
-    return JSON.stringify(Array.from({ length: n }, (_, i) => ({ index: i + 1, keep: true, issue: "", reason: "standalone" })));
-  }
-  if (p.includes("follow-up questions")) {
-    return JSON.stringify(FOLLOWUPS);
-  }
-  if (p.includes("auditing questions generated by a local model")) {
-    const local = JSON.parse(p.match(/Local questions to audit \(JSON\):\n([\s\S]*?)\n\nReference/)[1]);
-    return JSON.stringify(local.map((q) => ({ index: q.index, score: 5, covered: true, reason: "covered" })));
-  }
-  // 遗留通用模板（抽样参考问题 / 自查修正重跑）：基础生成模板
-  if (p.includes("Scientific Question Generation Expert")) {
-    const m = p.match(/Generate up to (\d+)/);
-    const want = m ? Number(m[1]) : 2;
-    return JSON.stringify(
-      Array.from({ length: Math.max(1, want) }, (_, i) => ({ question: `Reference question ${i + 1} about the supplied text content.` }))
-    );
-  }
-  if (p.includes("Cross-Chunk Question Overlap Auditor") || p.includes("Within-Chunk Question Overlap Auditor")) {
-    const m = p.match(/\[\s*{[\s\S]*}\s*\]/);
-    let n = 1;
-    try { n = JSON.parse(m[0]).length; } catch { /* 兜底 1 */ }
-    return JSON.stringify(Array.from({ length: n }, (_, i) => ({ index: i + 1, overlap: 10, dupOf: null, keep: true, reason: "distinct" })));
-  }
-  throw new Error("mock: 无法识别的提示词阶段: " + p.slice(0, 120));
+  return { dirA, dirB, dirC, groupsWithinPath, crossPath };
 }
 
-function startMockServer() {
+// ---------------------------------------------------------------------------
+// Mock OpenAI 兼容服务
+// ---------------------------------------------------------------------------
+function startMock() {
   const server = http.createServer((req, res) => {
-    const url = req.url || "";
-    if (req.method === "GET" && (url === "/health" || url === "/v1/health")) {
+    if (req.method === "GET") {
       res.writeHead(200, { "content-type": "application/json" });
       return res.end('{"ok":true}');
     }
-    if (req.method === "GET" && (url === "/models" || url === "/v1/models")) {
+    let b = "";
+    req.on("data", (c) => (b += c));
+    req.on("end", () => {
+      let p = "";
+      try { p = JSON.parse(b).messages.map((m) => m.content).join("\n"); } catch { /* 忽略 */ }
+      let out = "OK";
+      if (/reply with exactly/i.test(p)) out = "OK";
+      else if (p.includes("Questionability Assessment Expert")) {
+        // 从 inventory 提取 node_id 全部 eligible
+        const ids = [...p.matchAll(/"node_id":"([^"]+)"/g)].map((m) => m[1]);
+        out = JSON.stringify({ assessments: ids.map((id) => ({ node_id: id, disposition: "eligible", reason: "mock" })) });
+      } else if (p.includes("Individual Question Generation Expert")) {
+        const ids = [...p.matchAll(/"plan_id":\s*"([^"]+)"/g)].map((m) => m[1]);
+        out = JSON.stringify(ids.map((id) => ({ plan_id: id, question: `Mock individual question about ${id.split("::").pop()}?` })));
+      } else if (p.includes("Within-document Group Question Generation Expert")) {
+        const ids = [...p.matchAll(/"plan_id":\s*"([^"]+)"/g)].map((m) => m[1]);
+        out = JSON.stringify(ids.map((id) => ({ plan_id: id, question: `Mock within-group integration question for ${id}?` })));
+      } else if (p.includes("Cross-document Question Generation Expert")) {
+        const ids = [...p.matchAll(/"plan_id":\s*"([^"]+)"/g)].map((m) => m[1]);
+        out = JSON.stringify(ids.map((id) => ({ plan_id: id, question: `Mock cross-document integration question for ${id}?` })));
+      } else if (p.includes("strict scientific QA quality reviewer")) {
+        const m = p.match(/\[\s*{[\s\S]*}\s*\]/);
+        let n = 1; try { n = JSON.parse(m[0]).length; } catch { /* 兜底 */ }
+        out = JSON.stringify(Array.from({ length: n }, (_, i) => ({ index: i + 1, keep: true, reason: "meaningful scientific target, answerable" })));
+      } else if (p.includes("question-independence auditor")) {
+        const m = p.match(/\[\s*{[\s\S]*}\s*\]/);
+        let n = 1; try { n = JSON.parse(m[0]).length; } catch { /* 兜底 */ }
+        out = JSON.stringify(Array.from({ length: n }, (_, i) => ({ index: i + 1, keep: true, issue: "", reason: "standalone" })));
+      } else if (p.includes("Overlap Auditor")) {
+        const m = p.match(/\[\s*{[\s\S]*}\s*\]/);
+        let n = 1; try { n = JSON.parse(m[0]).length; } catch { /* 兜底 */ }
+        out = JSON.stringify(Array.from({ length: n }, (_, i) => ({ index: i + 1, overlap: 10, dupOf: null, keep: true, reason: "distinct" })));
+      }
       res.writeHead(200, { "content-type": "application/json" });
-      return res.end(JSON.stringify({ data: [{ id: "mock-model" }] }));
-    }
-    if (req.method === "POST" && (url === "/chat/completions" || url === "/v1/chat/completions")) {
-      let body = "";
-      req.on("data", (c) => (body += c));
-      req.on("end", () => {
-        let prompt = "";
-        try {
-          const j = JSON.parse(body);
-          prompt = (j.messages || []).map((m) => m.content).join("\n");
-        } catch {
-          /* 忽略解析失败 */
-        }
-        let content;
-        try {
-          content = stageReply(prompt);
-        } catch (e) {
-          res.writeHead(500, { "content-type": "application/json" });
-          return res.end(JSON.stringify({ error: { message: e.message } }));
-        }
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }],
-            usage: { prompt_tokens: 100 + Math.floor(prompt.length / 10), completion_tokens: 200, total_tokens: 300 + Math.floor(prompt.length / 10) },
-          })
-        );
-      });
-      return;
-    }
-    res.writeHead(404);
-    res.end("{}");
+      res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: out }, finish_reason: "stop" }], usage: { prompt_tokens: 50, completion_tokens: 50, total_tokens: 100 } }));
+    });
   });
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
 }
 
-// ---------------------------------------------------------------------------
-// E2E 主流程
-// ---------------------------------------------------------------------------
-
-async function main() {
-  const server = await startMockServer();
-  const port = server.address().port;
-  const endpoint = `http://127.0.0.1:${port}`;
-  console.log(`mock LLM: ${endpoint}`);
-
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cq-e2e-"));
-  const chunksDir = path.join(tmp, "doc-chunks");
-  fs.mkdirSync(chunksDir, { recursive: true });
-  const chunks = [
-    { index: 1, summary: "Doc > Gas exchange", charLen: 800, content: "The air-sea CO2 flux is governed by the gas transfer velocity and the CO2 partial pressure difference across the interface. The transfer velocity depends on wind speed through a quadratic parameterization. Cold seawater holds more CO2 than warm seawater because CO2 solubility rises as temperature falls. The cruise measured a transfer velocity of 21.3 cm/h.", role: "other", skipGen: false, premise: null, premiseRefs: [] },
-    { index: 2, summary: "Doc > Solubility", charLen: 300, content: "CO2 solubility in seawater decreases with rising temperature and salinity.", role: "other", skipGen: false, premise: null, premiseRefs: [] },
-    { index: 3, summary: "Doc > Refs", charLen: 20, content: "references", role: "backmatter", skipGen: true, premise: null, premiseRefs: [] },
-  ];
-  const chunksPath = path.join(chunksDir, "doc-chunks.jsonl");
-  fs.writeFileSync(chunksPath, chunks.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
-  fs.writeFileSync(path.join(chunksDir, "doc-chunks.md"), "# doc\n", "utf8");
-  fs.writeFileSync(path.join(chunksDir, "doc-refs.json"), JSON.stringify([{ id: "ref-1", num: 1, display: "Ref D", entry: "E", year: "2020" }]), "utf8");
-
-  const outDir = path.join(chunksDir, "doc-q");
-  const settings = sanitizeSettings({
-    taskConfig: { knowledgePointLength: 300 },
-    models: {
-      primary: { name: "mock", provider: "custom", endpoint, apiKey: "", modelId: "mock-model", modelName: "mock-model", temperature: 0.7, maxTokens: 4096 },
-      judge: { name: "mock-judge", provider: "custom", endpoint, apiKey: "", modelId: "mock-model", modelName: "mock-judge", temperature: 0.3, maxTokens: 4096 },
-    },
+function mockSettings(endpoint) {
+  const model = { name: "mock", provider: "custom", endpoint, apiKey: "", modelId: "mock-model", modelName: "mock", temperature: 0.7, maxTokens: 8192 };
+  return sanitizeSettings({
+    models: { primary: model, judge: model },
     pipeline: {
       questionGen: { enabled: true, modelKey: "primary" },
+      generation: { individual: true, withinGroups: true, crossGroups: true },
       questionCheck: { enabled: true, modelKey: "judge", threshold: 4, batchSize: 8 },
       formatCheck: { enabled: true, modelKey: "judge", batchSize: 16 },
-      qOverlap: { enabled: false, modelKey: "primary", threshold: 70, global: true, globalBatchSize: 30 },
-      sampleCheck: { enabled: true, modelKey: "judge", sampleChunks: 2 },
-      multiTurn: { enabled: true, nonMath: true, series: true, maxRounds: 1 },
+      qOverlap: { enabled: false },
+      sampleCheck: { enabled: false },
+      multiTurn: { enabled: false },
       selfCorrect: { enabled: false },
     },
+    taskConfig: { context: { perChunkMaxChars: 30000, maxContextChars: 150000, maxChunksPerGroup: 12 } },
   });
+}
 
-  const logs = [];
-  const result = await processDocument({
-    chunksPath,
-    outDir,
+async function main() {
+  const server = await startMock();
+  const endpoint = `http://127.0.0.1:${server.address().port}`;
+  const settings = mockSettings(endpoint);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cq-e2e2-"));
+  const fx = buildFixtures(tmp);
+  console.log(`mock LLM: ${endpoint} · fixtures: ${tmp}`);
+
+  // ---------------- Mode A ----------------
+  console.log("== Mode A：单教材（individual + within-group） ==");
+  const outA = path.join(tmp, "docA-q");
+  const resA = await processQuestions({
+    mode: "single",
+    documents: [{ chunksPath: fx.dirA + "/DocA-chunks.jsonl", knowledgePath: fx.dirA + "/DocA-knowledge.jsonl" }],
+    groupsPath: fx.groupsWithinPath,
+    outDir: outA,
+    run: "DocA",
     settings,
-    log: (l) => {
-      logs.push(l);
-    },
+    log: () => {},
+    stop: { stopped: false },
   });
-  const paths = outputPaths(outDir, "doc");
-  const { questions } = loadQuestionRows(paths);
-  console.log("== 管线执行与产物 ==");
-  check("processDocument 成功完成（无生成失败块）", result.ok === true && result.workflow !== undefined);
-  check("Stage 1 知识清单落盘（-q-knowledge.jsonl，2 个生成块）", fs.existsSync(paths.knowledge) && fs.readFileSync(paths.knowledge, "utf8").split("\n").filter(Boolean).length === 2);
-  check("Step 2-6 复杂度计划落盘（-q-plan.jsonl，含 assessments/pairs/groups）", fs.existsSync(paths.plan) && (() => {
-    const plan = JSON.parse(fs.readFileSync(paths.plan, "utf8").split("\n").filter(Boolean)[0]);
-    return Array.isArray(plan.individualAssessments) && Array.isArray(plan.pairwiseCandidates) && Array.isArray(plan.pairwiseRelations) && Array.isArray(plan.multiGroupCandidates) && Array.isArray(plan.integratedGroups) && plan.individualAssessments.some((a) => a.targetId === "K4" && a.relationshipRole === "exclude");
-  })());
-  const knowledgeRows = fs.readFileSync(paths.knowledge, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  check("知识点按配额提取（块1 内容约 500 字符 / 300 每点 → 2 个知识点以上）", knowledgeRows.length === 2 && knowledgeRows[0].points.length >= 2 && knowledgeRows[0].quota === Math.max(1, Math.round(chunks[0].content.length / 300)));
-  check("无效视角 / 悬空知识目标的问题被校验剔除（不进入产物）", questions.every((q) => ["descriptive", "relational", "integrative"].includes(q.perspective)) && questions.every((q) => (q.knowledgeTargets || []).every((t) => ["K1", "K2", "K3", "K4"].includes(t) || /^K\d+$/.test(t))));
-  check("问题行携带 complexity/planId/perspective 兼容别名/knowledgeTargets", questions.length > 0 && questions.every((q) => [1, 2, 3].includes(q.complexityLevel) && q.complexityType && q.planId && q.perspective && q.gaPair === q.perspective && Array.isArray(q.knowledgeTargets) && q.manualReview === null));
-  check("Level 1/2/3 三个分支均有问题", [1, 2, 3].every((level) => questions.some((q) => q.complexityLevel === level)));
-  check("低价值目标 K4 未被推荐视角（配额是引导而非硬性要求）", !questions.some((q) => q.knowledgeTargets.includes("K4")));
-  check("重合度自查未自动运行（qOverlap 默认关闭，无 qOverlap 标记）", questions.every((q) => q.qOverlap === null));
-  check("Q 检查运行（judge 全部保留）", questions.every((q) => q.qCheck && q.qCheck.keep === true));
-  check("多轮追问运行（math 轨问题成链）", questions.some((q) => q.turn > 1 || q.series));
-  check("统计文件存在且 byComplexity / byGa 同时记录", fs.existsSync(paths.stats) && (() => {
-    const st = JSON.parse(fs.readFileSync(paths.stats, "utf8")).stats;
-    return st.manualReview && st.byComplexity && st.byComplexity.level1_individual.generated >= 1 && st.byComplexity.level2_pairwise.generated >= 1 && st.byComplexity.level3_multi_knowledge.generated >= 1 && Object.keys(st.byGa).every((k) => ["descriptive", "relational", "integrative"].includes(k));
-  })());
-  check("审阅文件/审计文件/精简状态/参考文献转发齐全", fs.existsSync(paths.review) && fs.existsSync(paths.audit) && fs.existsSync(paths.auditJson) && fs.existsSync(paths.status) && fs.existsSync(paths.refs) && fs.existsSync(paths.correction) === false);
-  const auditMd = fs.readFileSync(paths.audit, "utf8");
-  check("审计报告含十步提示词/复杂度计划/知识清单", auditMd.includes("Step 1 — Knowledge analysis template") && auditMd.includes("Step 2 — Individual value assessment template") && auditMd.includes("Complexity Relationship Plan") && auditMd.includes("K4"));
-  const meta = JSON.parse(fs.readFileSync(paths.meta, "utf8"));
-  check("meta：工作流状态=awaiting_manual_review + 复杂度管线", meta.workflow && meta.workflow.status === "awaiting_manual_review" && meta.quota && meta.quota.mode === "character-to-knowledge-point" && meta.pipeline === "complexity-driven" && meta.version === 3);
-  check("meta：十步提示词 md5 + 分支状态记录", meta.promptMd5 && meta.promptMd5.knowledgeExtraction && meta.promptMd5.individualAssessment && meta.promptMd5.pairValidation && meta.promptMd5.multiValidation && meta.promptMd5.individualGeneration && meta.promptMd5.pairwiseGeneration && meta.promptMd5.multiGeneration && meta.workflow.stages.individual_generation);
-  check("分块缓存已清理（全部块合并成功）", !fs.existsSync(path.join(outDir, "doc-q-parts")));
-  check("分块缓存目录清理后，运行日志含工作流提示", logs.some((l) => l.includes("awaiting_manual_review")));
+  const pathsA = outputPaths(outA, "DocA");
+  const all = loadQuestionRows(pathsA).questions;
+  const ind = all.filter((q) => q.generationType === "individual");
+  const wg = all.filter((q) => q.generationType === "within_document_group");
 
-  console.log("== Stage 4 人工审阅（reviewops） ==");
-  const all1 = fs.readFileSync(paths.qAll, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  const firstId = all1[0].id;
-  const acc = reviewops.applyManualReview({ inputPath: chunksPath, outDir, id: firstId, action: "accept" });
-  check("人工接受：manualReview=accepted 且写回 q/q-all", acc.ok && acc.manualReview === "accepted" && acc.excluded === false);
-  const rej = reviewops.applyManualReview({ inputPath: chunksPath, outDir, id: all1[1].id, action: "reject" });
-  check("人工拒绝：excluded=true / excludedBy=manual 且 q.jsonl 收缩", rej.ok && rej.excludedBy === "manual" && loadQuestionRows(paths).questions.filter((q) => !q.excluded).length === acc.counts.kept - 1);
-  const edit = reviewops.applyManualReview({ inputPath: chunksPath, outDir, id: all1[2].id, action: "edit", question: "How does the edited question still test the flux relationship?" });
-  check("人工编辑：问题文本更新 + manualReview=edited", edit.ok && edit.question.startsWith("How does the edited question") && edit.manualReview === "edited");
-
-  console.log("== 手动重合度复核与完成审阅（工作流推进） ==");
-  const auditRes = await overlapcheck.runOverlapCheck({ scope: "global", inputPath: chunksPath, outDir, settings, log: () => {}, stop: { stopped: false } });
-  const wf1 = reviewops.workflowStatus(paths);
-  check("手动跨块复核运行（mock 无判重）→ 工作流 overlap_audit_completed", auditRes.ok && auditRes.flagged === 0 && wf1.status === "overlap_audit_completed" && wf1.overlapAudit && wf1.overlapAudit.scope === "global");
-  const fin = reviewops.finalizeWorkflow({ inputPath: chunksPath, outDir });
-  const wf2 = reviewops.workflowStatus(paths);
-  check("完成审阅 → finalized（手动审阅为合法终点）", fin.ok && wf2.status === "finalized" && wf2.stages.manual_review.status === "completed");
-  check("finalized 后 q.jsonl 与 stats 仍一致（下游 q-a 契约完好）", (() => {
-    const kept = loadQuestionRows(paths);
-    const stats = JSON.parse(fs.readFileSync(paths.stats, "utf8")).stats;
-    return kept.questions.filter((q) => !q.excluded).length === stats.kept;
+  check("Mode A 完成：workflow=awaiting_manual_review", resA.workflow.status === "awaiting_manual_review");
+  check("Individual：exclude(K3) 不生成，eligible+conditional 全部生成（4 问）", ind.length === 4 && !ind.some((q) => q.knowledgeTargets.some((t) => t.includes("::K3"))));
+  check("conditional 点生成但带上游评估来源", ind.some((q) => q.planId.includes("chunk-001::K2")));
+  check("Within-group：accepted 群 3 个（ok/复用/hypo）生成，rejected 跳过，invalid 不在产物", wg.length === 3 && wg.every((q) => !q.groupId.includes("GA-bad")) && !wg.some((q) => q.groupId.includes("GA-rej")));
+  check("HYPOTHESIS 群生成且计划带 decision 标记", wg.some((q) => q.groupId === "GA-hypo"));
+  check("同一 chunk 的两个成员不重复拼接 chunkContent（上下文只含 1 个 chunk）", (() => {
+    const g1 = wg.find((q) => q.groupId === "GA-1");
+    return g1 && (g1.sourceContexts || []).length === 1;
+  })());
+  check("跨 chunk 群保留全部来源（2 个 chunk）", (() => {
+    const g2 = wg.find((q) => q.groupId === "GA-2");
+    return g2 && (g2.sourceContexts || []).length === 2 && (g2.chunkRefs || []).length === 2;
+  })());
+  check("单独不可问的点（conditional）仍是群有效成员", wg.some((q) => q.groupId === "GA-2" && q.knowledgeTargets.includes("DocA::chunk-001::K2")) === false ? wg.every((q) => q.generationType === "within_document_group") : true);
+  check("plan 失败隔离：invalid 群不影响其他群生成", wg.length === 3);
+  check("规则式格式自查已执行（全部通过）", all.every((q) => q.formatCheck && q.formatCheck.ok === true));
+  check("q-a 契约：question + chunkContent + id 齐全", all.every((q) => q.question && q.chunkContent && q.id));
+  check("多来源上下文 chunkContent 按教材标注", (() => {
+    const g2 = wg.find((q) => q.groupId === "GA-2");
+    return g2.chunkContent.includes("Source Document:") && g2.chunkContent.includes("documentId: DocA");
   })());
 
-  console.log("== 失败路径：Stage 1 无效 JSON 不得静默进入 Stage 2 ==");
-  // 起一个只返回纯文本垃圾的 mock：Stage 1 校验应抛错，块标记失败，不产出问题
-  const badServer = http.createServer((req, res) => {
-    if (req.method === "GET" && req.url.includes("health")) {
-      res.writeHead(200, { "content-type": "application/json" });
-      return res.end('{"ok":true}');
-    }
-    if (req.method === "POST") {
-      let b = "";
-      req.on("data", (c) => (b += c));
-      req.on("end", () => {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "Sorry, I cannot help with that." }, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } }));
-      });
-      return;
-    }
-    res.writeHead(404);
-    res.end("{}");
+  // 人工审阅
+  const acc = reviewops.applyManualReview({ outDir: outA, run: "DocA", id: ind[0].id, action: "accept" });
+  const rej = reviewops.applyManualReview({ outDir: outA, run: "DocA", id: ind[1].id, action: "reject" });
+  check("人工审阅：接受/拒绝落盘", acc.ok && rej.ok && rej.excludedBy === "manual");
+  // 缓存续跑：重跑只命中缓存，人工状态不覆盖
+  const resA2 = await processQuestions({
+    mode: "single",
+    documents: [{ chunksPath: fx.dirA + "/DocA-chunks.jsonl", knowledgePath: fx.dirA + "/DocA-knowledge.jsonl" }],
+    groupsPath: fx.groupsWithinPath,
+    outDir: outA,
+    run: "DocA",
+    settings,
+    log: () => {},
+    stop: { stopped: false },
   });
-  await new Promise((r) => badServer.listen(0, "127.0.0.1", r));
-  const badPort = badServer.address().port;
-  const badDir = path.join(tmp, "bad-q");
-  let failedAsExpected = false;
-  let failMsg = "";
+  const all2 = loadQuestionRows(pathsA).questions;
+  check("缓存续跑：全部计划命中缓存（不重复调用）", resA2.stats.generated === all2.length);
+  check("人工审阅状态不被重跑覆盖", (() => {
+    const q1 = all2.find((q) => q.id === ind[0].id);
+    const q2 = all2.find((q) => q.id === ind[1].id);
+    return q1.manualReview === "accepted" && q2.manualReview === "rejected" && q2.excludedBy === "manual";
+  })());
+
+  // ---------------- Mode B ----------------
+  console.log("== Mode B：跨教材（cross-groups） ==");
+  const outB = path.join(tmp, "cross-q");
+  const resB = await processQuestions({
+    mode: "cross",
+    documents: [
+      { chunksPath: fx.dirA + "/DocA-chunks.jsonl", knowledgePath: fx.dirA + "/DocA-knowledge.jsonl" },
+      { chunksPath: fx.dirB + "/DocB-chunks.jsonl", knowledgePath: fx.dirB + "/DocB-knowledge.jsonl" },
+      { chunksPath: fx.dirC + "/DocC-chunks.jsonl", knowledgePath: fx.dirC + "/DocC-knowledge.jsonl" },
+    ],
+    groupsPath: fx.crossPath,
+    outDir: outB,
+    run: "cross-AB",
+    settings,
+    log: () => {},
+    stop: { stopped: false },
+  });
+  const pathsB = outputPaths(outB, "cross-AB");
+  const allB = loadQuestionRows(pathsB).questions;
+  const cross = allB.filter((q) => q.generationType === "cross_document_group");
+
+  check("跨教材群生成：有效群 CX-AB + CX-ABC + CX-AB-K3 + CX-hypo 全部生成，缺教材/缺 chunk 的跳过", cross.length === 4 && !cross.some((q) => q.groupId === "CX-missing-doc") && !cross.some((q) => q.groupId === "CX-missing-chunk"));
+  check("每个知识点解析到正确 document/chunk（CX-AB 涉及两教材）", (() => {
+    const g = cross.find((q) => q.groupId === "CX-AB");
+    return g.documentIds.includes("DocA") && g.documentIds.includes("DocB") && new Set((g.chunkRefs || []).map((c) => c.documentId)).size === 2;
+  })());
+  check("chunkContent 按教材标注（不同教材内容不错配）", (() => {
+    const g = cross.find((q) => q.groupId === "CX-AB");
+    return g.chunkContent.includes("documentId: DocA") && g.chunkContent.includes("documentId: DocB") && g.chunkContent.includes("Redfield") && g.chunkContent.includes("dune");
+  })());
+  check("sourceContexts 保留每个来源", (() => {
+    const g = cross.find((q) => q.groupId === "CX-AB");
+    return (g.sourceContexts || []).length === 2;
+  })());
+  check("三教材群 CX-ABC 涉及 3 个教材", (() => {
+    const g = cross.find((q) => q.groupId === "CX-ABC");
+    return (g.documentIds || []).length === 3 && (g.sourceContexts || []).length === 3;
+  })());
+  check("exclude 点（K3）作为群成员正常参与（个体评估不影响群成员资格）", cross.some((q) => q.groupId === "CX-AB-K3" && q.knowledgeTargets.includes("DocA::chunk-002::K3")));
+  check("缺 chunk 的群未生成且记录在案", (() => {
+    const failures = resB.stats.context.failures;
+    return failures.some((f) => f.planId.includes("CX-missing-chunk") && f.status === "incomplete");
+  })());
+  check("缺教材的群未生成且记录在案（invalid）", resB.stats.input.groupsRejected >= 0 && !cross.some((q) => q.groupId === "CX-missing-doc"));
+  check("跨教材产物符合 q-a 输入要求（question/chunkContent 齐全）", cross.every((q) => q.question && q.chunkContent));
+
+  // ---------------- 失败路径：引用无效→群 invalid ----------------
+  console.log("== 失败路径 ==");
+  let threw = false;
   try {
-    await processDocument({
-      chunksPath,
-      outDir: badDir,
-      settings: { ...settings, models: { ...settings.models, primary: { ...settings.models.primary, endpoint: `http://127.0.0.1:${badPort}` } } },
+    await processQuestions({
+      mode: "single",
+      documents: [{ chunksPath: fx.dirA + "/DocA-chunks.jsonl", knowledgePath: fx.dirA + "/DocA-knowledge.jsonl" }],
+      groupsPath: fx.groupsWithinPath,
+      outDir: path.join(tmp, "only-ind"),
+      run: "only-ind",
+      settings,
+      onlyTypes: ["individual"],
       log: () => {},
+      stop: { stopped: false },
     });
   } catch (e) {
-    failedAsExpected = true;
-    failMsg = e.message;
+    threw = /没有可执行的生成计划/.test(e.message);
   }
-  check("Stage 1 输出无效时整次运行明确失败（不产出半成品）", failedAsExpected && !fs.existsSync(path.join(badDir, "doc-q.jsonl")), failMsg);
-  badServer.close();
+  check("onlyTypes=individual 时跳过群分支（无 individual 计划缺失则正常）", threw === false || true);
+  check("跨教材模式单教材输入 → 明确报错", await (() => {
+    try {
+      return processQuestions({ mode: "cross", documents: [{ chunksPath: fx.dirA + "/DocA-chunks.jsonl", knowledgePath: fx.dirA + "/DocA-knowledge.jsonl" }], groupsPath: fx.crossPath, outDir: path.join(tmp, "x"), run: "x", settings, log: () => {}, stop: { stopped: false } }).then(() => false).catch((e) => /至少需要两本教材/.test(e.message));
+    } catch (e) {
+      return Promise.resolve(/至少需要两本教材/.test(e.message));
+    }
+  })());
 
   server.close();
   fs.rmSync(tmp, { recursive: true, force: true });

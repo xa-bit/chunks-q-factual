@@ -1,104 +1,40 @@
 "use strict";
 
 /**
- * 十步复杂度架构参考文件：只包含流程、当前 LLM 提示词与复杂度定义；
- * 不含知识清单、问题、检查结果或运行日志。
+ * 十步→三plenary 架构参考文件已随下游重构改为「生成体系参考」：
+ * 落盘 <run>-q-pipeline-prompts.md：模式、生成分支、Level 别名与当前提示词全集。
  */
+
 const fs = require("fs");
-const {
-  KNOWLEDGE_ANALYSIS_PROMPT_EN,
-  INDIVIDUAL_VALUE_ASSESSMENT_PROMPT_EN,
-  PAIRWISE_RELATION_VALIDATION_PROMPT_EN,
-  MULTI_KNOWLEDGE_GROUP_VALIDATION_PROMPT_EN,
-  INDIVIDUAL_QUESTION_GENERATION_PROMPT_EN,
-  PAIRWISE_QUESTION_GENERATION_PROMPT_EN,
-  MULTI_KNOWLEDGE_QUESTION_GENERATION_PROMPT_EN,
-} = require("./prompts");
+const { buildPromptPreview } = require("./promptpreview");
+const { GENERATION_TYPES, GENERATION_TYPE_ALIASES, LEGACY_GA_MAPPING, LEGACY_COMPLEXITY_MAPPING } = require("./ga");
 
-function fenceFor(text) {
-  const s = String(text || "");
-  const longest = (s.match(/`+/g) || []).reduce((m, x) => Math.max(m, x.length), 0);
-  return "`".repeat(Math.max(3, longest + 1));
-}
-
-function promptSection(title, prompt, note = "") {
-  const fence = fenceFor(prompt);
-  return [`### ${title}`, "", note, "", fence + "text", String(prompt || "").trim(), fence, ""].join("\n");
-}
-
-function buildPipelineReference({ stem, inputPath, settings, createdAt = new Date().toISOString() }) {
-  const rel = settings?.pipeline?.relationshipAnalysis || {};
-  const gen = settings?.pipeline?.generation || {};
-  const quota = Math.max(200, Number(settings?.taskConfig?.knowledgePointLength) || 2000);
+function writePipelineReference(paths, { run, settings }) {
+  const preview = buildPromptPreview({ run, settings });
   const lines = [];
-  lines.push(`# chunks-q 十步复杂度问题生成流程 / Complexity-driven Pipeline: ${stem}`);
+  lines.push(`# chunks-q-factual Generation System Reference: ${run}`);
   lines.push("");
-  lines.push(`- 生成时间 / created: ${createdAt}`);
-  lines.push(`- 输入 / input: ${inputPath}`);
-  lines.push(`- Pipeline: complexity-driven · Step 1 配额: 每 ${quota} 字符约 1 个知识点（引导值）`);
-  lines.push(`- 关系分析: ${rel.enabled !== false ? "启用" : "停用"} · Step3 候选对上限 知识点数×4 · Step4 入图关系上限 知识点数×2 · 多知识组上限 知识点数×1`);
-  lines.push(`- 生成分支: individual=${gen.individual !== false ? "on" : "off"} · pairwise=${gen.pairwise !== false ? "on" : "off"} · multi=${gen.multiKnowledge !== false ? "on" : "off"} · concurrency=${gen.maxConcurrency ?? 1}`);
+  lines.push(`## Modes`);
   lines.push("");
-  lines.push("> 本文件只包含流程、当前 LLM 提示词与复杂度定义；不含知识清单、问题、检查结果或运行日志。Step 3/5/10 为确定性代码，不对应 LLM 提示词。");
+  lines.push(`- Mode A Single-document: chunks + knowledge + within-document groups → individual questions + within-document group questions`);
+  lines.push(`- Mode B Cross-document: multiple documents' chunks + knowledge + cross-document groups → cross-document group questions (context organized per document)`);
   lines.push("");
-
-  lines.push("## 1. 十步流程与依赖");
+  lines.push(`## Generation branches (generationType)`);
   lines.push("");
-  lines.push("```text");
-  lines.push("Step 1 Knowledge Extraction");
-  lines.push("  → Step 2 Individual Value Assessment");
-  lines.push("      ├─→ Step 7 Individual Generation (starts immediately)");
-  lines.push("      └─→ Step 3 Pairwise Candidate Screening");
-  lines.push("             → Step 4 Pairwise Relationship Validation");
-  lines.push("                 ├─→ Step 8 Pairwise Generation");
-  lines.push("                 └─→ Step 5 Multi-knowledge Candidate Discovery");
-  lines.push("                        → Step 6 Multi-knowledge Integration Validation");
-  lines.push("                             → Step 9 Multi-knowledge Generation");
-  lines.push("Step 7 + 8 + 9 → Step 10 Question-only Format Check → Manual Review");
+  lines.push(`| generationType | scope | Source | Questions per plan |`);
+  lines.push(`|---|---|---|---|`);
+  lines.push(`| individual | single_document | upstream knowledge point (disposition eligible/conditional; exclude skipped) | 1 |`);
+  lines.push(`| within_document_group | within_document | upstream knowledge group (decision accepted, ≥2 members) | 1 |`);
+  lines.push(`| cross_document_group | cross_document | upstream cross-document knowledge group | 1 |`);
+  lines.push("");
+  lines.push(`## Compatibility aliases (display only; not used in generation)`);
+  lines.push("");
+  lines.push("```json");
+  lines.push(JSON.stringify({ generationTypeAliases: GENERATION_TYPE_ALIASES, legacyComplexity: LEGACY_COMPLEXITY_MAPPING, legacyGa: LEGACY_GA_MAPPING, generationTypes: GENERATION_TYPES }, null, 2));
   lines.push("```");
   lines.push("");
-  lines.push("### LLM / deterministic steps");
-  lines.push("");
-  lines.push("| Step | Role | Execution |");
-  lines.push("|---|---|---|");
-  lines.push("| 1 | Scientific knowledge extraction | LLM |");
-  lines.push("| 2 | Individual question value assessment | LLM |");
-  lines.push("| 3 | Pairwise candidate screening | deterministic code |");
-  lines.push("| 4 | Pairwise relationship validation | LLM, batched |");
-  lines.push("| 5 | Multi-knowledge candidate discovery | deterministic graph code |");
-  lines.push("| 6 | Multi-knowledge integration validation | LLM, batched |");
-  lines.push("| 7 | Level 1 individual question generation | LLM branch |");
-  lines.push("| 8 | Level 2 pairwise question generation | LLM branch |");
-  lines.push("| 9 | Level 3 multi-knowledge question generation | LLM branch |");
-  lines.push("| 10 | Question-only format check | deterministic, optional LLM |");
-  lines.push("");
-
-  lines.push("## 2. 复杂度层级");
-  lines.push("");
-  lines.push("- **Level 1 — Individual Knowledge**：exactly one knowledge target；测试单个科学命题是否可独立理解。");
-  lines.push("- **Level 2 — Pairwise Relationship**：exactly two validated knowledge targets；测试二者之间明确的科学关系。");
-  lines.push("- **Level 3 — Multi-knowledge Integration**：at least three connected targets；整合必须必要，不能只是罗列事实或拼接低阶问题。");
-  lines.push("");
-
-  lines.push("## 3. 当前 LLM 提示词");
-  lines.push("");
-  lines.push(promptSection("Step 1 — Scientific Knowledge Extraction", KNOWLEDGE_ANALYSIS_PROMPT_EN));
-  lines.push(promptSection("Step 2 — Individual Question Value Assessment", INDIVIDUAL_VALUE_ASSESSMENT_PROMPT_EN, "Step 3 由确定性代码生成候选对，不需要 LLM 提示词。"));
-  lines.push(promptSection("Step 4 — Pairwise Relationship Validation", PAIRWISE_RELATION_VALIDATION_PROMPT_EN, "候选对由 Step 3 批处理；每批约 15–25 对。"));
-  lines.push(promptSection("Step 6 — Multi-knowledge Integration Validation", MULTI_KNOWLEDGE_GROUP_VALIDATION_PROMPT_EN, "候选组由 Step 5 从验证关系图确定性发现；每批约 5–10 组。"));
-  lines.push(promptSection("Step 7 — Individual Question Generation", INDIVIDUAL_QUESTION_GENERATION_PROMPT_EN));
-  lines.push(promptSection("Step 8 — Pairwise Question Generation", PAIRWISE_QUESTION_GENERATION_PROMPT_EN));
-  lines.push(promptSection("Step 9 — Multi-knowledge Question Generation", MULTI_KNOWLEDGE_QUESTION_GENERATION_PROMPT_EN));
-  lines.push("## 4. Step 10 — Question-only Format Check");
-  lines.push("");
-  lines.push("默认使用确定性中文/英文来源指向与文档导航规则；可选 `FORMAT_CHECK_PROMPT` 作为第二层 LLM 检查。检查只接收问题文本，不接收 chunk、知识清单或关系图。");
-  lines.push("");
-  return lines.join("\n");
+  lines.push(preview.markdown.replace(`# chunks-q-factual Prompt Preview: ${run}`, `## Prompts (single source of truth: server/prompts.js)`));
+  fs.writeFileSync(paths.pipelineRef || paths.review.replace(/-q-review\.md$/, "-q-pipeline-prompts.md"), lines.join("\n"), "utf8");
 }
 
-function writePipelineReference(file, data) {
-  fs.writeFileSync(file, buildPipelineReference(data), "utf8");
-  return file;
-}
-
-module.exports = { buildPipelineReference, writePipelineReference };
+module.exports = { writePipelineReference };

@@ -142,7 +142,15 @@ function trackForKnowledgeTargets(pointsById, targetIds) {
   return "non-math";
 }
 
+/** generationType → perspective/gaPair 兼容别名（下游 q-a 与旧浏览仍读这两个字段） */
+const GENERATION_TYPE_ALIASES = {
+  individual: "descriptive",
+  within_document_group: "relational",
+  cross_document_group: "integrative",
+};
+
 module.exports = {
+  GENERATION_TYPE_ALIASES,
   PERSPECTIVES,
   PERSPECTIVE_NAMES,
   PERSPECTIVE_LABELS,

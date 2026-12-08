@@ -9,7 +9,7 @@ const path = require("path");
 const { chatCompletion, newTokenStats } = require("./llm");
 const { OVERLAP_PROMPT, OVERLAP_GLOBAL_PROMPT, fillTemplate, extractJson } = require("./prompts");
 const { batchesOf } = require("./qutil");
-const { buildStats, loadChunksInput } = require("./pipeline");
+const { buildStats } = require("./pipeline");
 const { summarizeRows } = require("./correction");
 const { outputPaths } = require("./scanner");
 const { loadQuestionsFile, writeReviewFile } = require("./review");
@@ -330,9 +330,10 @@ function reportMarkdown({ stem, createdAt, audit, scope = "global" }) {
 /**
  * 独立运行：加载已有结果，重跑跨块检查，更新 q/q-all/stats/review/status/meta，并写报告。
  */
-async function runOverlapCheck({ scope = "global", onlyFlagged = false, inputPath, outDir, settings, log = () => {}, stop = { stopped: false }, signal }) {
-  const { stem, chunkRows: chunks, profile } = loadChunksInput(inputPath, log);
-  const paths = outputPaths(outDir, stem);
+async function runOverlapCheck({ scope = "global", onlyFlagged = false, inputPath, outDir, run: runArg = "", settings, log = () => {}, stop = { stopped: false }, signal }) {
+  const run = String(runArg || "").trim() || require("path").basename(outDir).replace(/-q$/, "") || "run";
+  void inputPath; void log;
+  const paths = outputPaths(outDir, run);
   let rows = loadQuestionsFile(paths.qAll);
   if (!rows.length) rows = loadQuestionsFile(paths.q);
   if (!rows.length) throw new Error(`未找到问题生成记录：${paths.qAll} / ${paths.q}`);
@@ -351,7 +352,7 @@ async function runOverlapCheck({ scope = "global", onlyFlagged = false, inputPat
   writeJsonl(paths.qAll, rows);
   writeJsonl(paths.q, keptRows);
   fs.writeFileSync(paths.stats, JSON.stringify({ stem, createdAt: nowIso(), stats: fullStats }, null, 2), "utf8");
-  writeReviewFile(paths, { stem, inputPath, chunks, questions: rows, gaPairs: allGas, stats: fullStats });
+  writeReviewFile(paths, { run, rows, stats: fullStats });
 
   const targetPath = scope === "within" ? paths.withinCheck : paths.crossCheck;
   const report = reportMarkdown({ stem, createdAt: nowIso(), audit, scope });
@@ -360,9 +361,8 @@ async function runOverlapCheck({ scope = "global", onlyFlagged = false, inputPat
   try {
     const promptAudit = { stages: { knowledgeAnalysis: "", perspectivePlanning: "", knowledgeGeneration: "" }, instances: [], samples: [] };
     const auditData = buildAuditData({
-      stem, inputPath, outDir, createdAt: nowIso(), durationSec: Math.round((Date.now() - started) / 1000),
-      lang: settings.language === "zh-CN" ? "zh-CN" : "en", flow: "knowledge-driven", settings, chunks, rows,
-      stats: fullStats, tokens: fullStats.tokens, promptAudit,
+      run, mode: "single", inputPaths: [], outDir, createdAt: nowIso(), durationSec: Math.round((Date.now() - started) / 1000),
+      settings, rows, stats: fullStats, tokens: fullStats.tokens, promptAudit: { samples: [], instances: [] }, planRecords: [], contextFailures: [],
     });
     writeAuditFiles(paths, auditData);
   } catch (e) {
@@ -387,7 +387,7 @@ async function runOverlapCheck({ scope = "global", onlyFlagged = false, inputPat
   const meta = {
     ...oldMeta, tool: oldMeta.tool || "chunks-q", stem, input: inputPath, outDir,
     [scope === "within" ? "withinCheckedAt" : "crossCheckedAt"]: nowIso(), tokens: fullStats.tokens,
-    counts: { stem, chunks: chunks.length, questions: rows.length, kept: keptRows.length, excluded: rows.length - keptRows.length },
+    counts: { run, questions: rows.length, kept: keptRows.length, excluded: rows.length - keptRows.length },
     workflow,
     files: {
       ...(oldMeta.files || {}),

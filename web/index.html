@@ -3,232 +3,224 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>chunks-q · 文本块问题生成器</title>
+  <title>chunks-q-factual · 下游问题生成器</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <header class="app-header">
-    <h1>❓ chunks-q</h1>
-    <p class="subtitle">知识驱动问题生成器：读取 md-chunks 的 <code>-chunks.jsonl</code>，执行十步复杂度架构：知识提取 → 个体价值评估 → 确定性配对候选 → 成对关系验证 → 多知识组发现/验证 → Level 1/2/3 三分支问题生成 → 问题格式检查 → 人工审阅，产物供 q-a 项目生成答案</p>
-    <details id="about-panel" class="about-panel" open>
-      <summary>项目结构与运行流程（每次启动自动扫描）</summary>
+    <h1>❓ chunks-q-factual</h1>
+    <p class="subtitle">下游问题生成器：消费上游 md-chunks-factual（chunks + 知识点 + 独立价值评估）与 chunks-knowledge（知识群）产物，生成 Individual / 教材内知识群 / 跨教材知识群三类问题；规则式格式自查 + 人工审阅。本项目不做知识发现。</p>
+    <details id="about-panel" class="about-panel">
+      <summary>项目结构与运行流程</summary>
       <div id="about-body" class="about-body">加载中…</div>
     </details>
   </header>
 
   <main class="container">
-    <!-- 处理入口 -->
+    <!-- 任务 -->
     <section class="card">
       <h2>任务</h2>
       <div class="scope-bar">
-        <label class="radio-field"><input type="radio" name="mode" value="folder" checked /> 文件夹扫盘（期刊/卷/文献）</label>
-        <label class="radio-field"><input type="radio" name="mode" value="files" /> 指定 -chunks.jsonl 文件（可多个）</label>
+        <label class="radio-field"><input type="radio" name="mode" value="single" checked /> 单教材（individual + 教材内知识群）</label>
+        <label class="radio-field"><input type="radio" name="mode" value="cross" /> 多教材（跨教材知识群）</label>
       </div>
 
-      <div id="folder-box">
+      <div id="single-box">
         <div class="settings-grid">
-          <label class="field">
-            <span>文献库根目录（期刊/卷/文献，文献目录内含 md-chunks 产物）</span>
+          <label class="field"><span>chunks 文件（md-chunks-factual 产物）</span>
             <div class="field-row">
-              <input type="text" id="scan-root" placeholder="/mnt/d/papers" style="width: 420px" />
-              <button id="pick-root-btn" class="secondary mini" type="button">选择目录…</button>
+              <input type="text" id="single-chunks" placeholder="…/Coastal Dynamics-processed-chunks.jsonl" style="width: 480px" />
+              <button id="pick-single-chunks" class="secondary mini" type="button">选择…</button>
+            </div>
+          </label>
+          <label class="field"><span>knowledge 文件（含 individualAssessment）</span>
+            <div class="field-row">
+              <input type="text" id="single-knowledge" placeholder="…/Coastal Dynamics-processed-knowledge.jsonl" style="width: 480px" />
+              <button id="pick-single-knowledge" class="secondary mini" type="button">选择…</button>
+            </div>
+          </label>
+          <label class="field"><span>教材内知识群文件（可选；chunks-knowledge 产物 groups.jsonl）</span>
+            <div class="field-row">
+              <input type="text" id="single-groups" placeholder="…/processed-kg/groups.jsonl（留空 = 只跑 individual）" style="width: 480px" />
+              <button id="pick-single-groups" class="secondary mini" type="button">选择…</button>
+            </div>
+          </label>
+          <label class="field"><span>上游关系文件（可选；relations.jsonl，用于群上下文）</span>
+            <div class="field-row">
+              <input type="text" id="single-relations" placeholder="…/processed-kg/relations.jsonl" style="width: 480px" />
+              <button id="pick-single-relations" class="secondary mini" type="button">选择…</button>
             </div>
           </label>
         </div>
-        <p class="hint">输入约定（md-chunks 产物）：<code>&lt;文献目录&gt;/&lt;stem&gt;-chunks/&lt;stem&gt;-chunks.jsonl</code>；本工具问题产物写入 <code>&lt;文献目录&gt;/&lt;stem&gt;-q/</code>。缺分块文件时请先运行 md-chunks（端口 3216）。</p>
-        <div class="download-bar">
-          <button id="scan-btn" class="secondary">扫描文献库</button>
-          <button id="open-dir-btn" class="secondary" disabled>打开目录</button>
-          <span id="scan-summary" class="summary"></span>
+        <div class="check-grid">
+          <label class="checkbox-field"><input type="checkbox" id="gen-individual" checked /> Individual（单知识点问题）</label>
+          <label class="checkbox-field"><input type="checkbox" id="gen-within" checked /> Within-document group（教材内知识群，需选群文件）</label>
         </div>
       </div>
 
-      <div id="files-box" class="hidden">
-        <span class="field-label">-chunks.jsonl 路径（每个输入框一个文件，可点「选择…」浏览目录；也可点下方「选择 -chunks.jsonl 文件…」连续多选追加）</span>
-        <div id="files-list" class="files-list"></div>
-        <div class="download-bar" style="margin-top: 8px">
-          <button id="files-add-btn" class="secondary" type="button">增加路径</button>
-        </div>
+      <div id="cross-box" class="hidden">
+        <p class="hint">跨教材模式：每本教材一组 chunks + knowledge；另选跨教材知识群文件。（本次上游跨教材群未就绪，模式已就绪待上游数据）</p>
+        <div id="cross-docs"></div>
         <div class="download-bar">
-          <button id="chunks-pick-btn" class="secondary" type="button">选择要处理的 chunks…</button>
-          <span id="chunks-pick-summary" class="summary">默认全部处理；未勾选任何 chunk = 全部</span>
+          <button id="cross-add-btn" class="secondary" type="button">添加教材</button>
         </div>
-        <div id="chunks-picker" class="field hidden">
-          <div class="download-bar">
-            <button id="chunks-all-btn" class="secondary mini" type="button">全选</button>
-            <button id="chunks-clear-btn" class="secondary mini" type="button">清空</button>
-            <span class="summary">勾选要处理的 chunk；不勾选任何项 = 全部处理</span>
+        <div class="settings-grid">
+          <label class="field"><span>跨教材知识群文件</span>
+            <div class="field-row">
+              <input type="text" id="cross-groups" style="width: 480px" />
+              <button id="pick-cross-groups" class="secondary mini" type="button">选择…</button>
+            </div>
+          </label>
+          <label class="field"><span>上游关系文件（可选）</span>
+            <div class="field-row">
+              <input type="text" id="cross-relations" style="width: 480px" />
+              <button id="pick-cross-relations" class="secondary mini" type="button">选择…</button>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <div class="settings-grid">
+        <label class="field"><span>run 名称（产物前缀 <code>&lt;run&gt;-q*</code>；留空自动命名）</span><input type="text" id="run-name" placeholder="自动" style="width: 320px" /></label>
+        <label class="field"><span>输出目录</span>
+          <div class="field-row">
+            <input type="text" id="out-dir" placeholder="如 /data/try/<教材>/q/individual" style="width: 420px" />
+            <button id="pick-outdir" class="secondary mini" type="button">选择…</button>
           </div>
-          <div id="chunks-check-list" class="chunk-check-list"></div>
-        </div>
-        <div class="settings-grid">
-          <label class="field">
-            <span>输出目录（留空 = 各 -chunks.jsonl 旁的 &lt;stem&gt;-q/；指定则全部写入该目录）</span>
-            <div class="field-row">
-              <input type="text" id="output-dir" placeholder="/mnt/d/try" style="width: 360px" />
-              <button id="pick-outdir-btn" class="secondary mini" type="button">选择目录…</button>
-            </div>
-          </label>
-        </div>
-        <div class="download-bar">
-          <button id="scan-files-btn" class="secondary">生成任务清单</button>
-          <button id="pick-files-btn" class="secondary" type="button">选择 -chunks.jsonl 文件…</button>
-          <span id="files-summary" class="summary"></span>
-        </div>
+        </label>
+        <label class="checkbox-field" style="margin-top: 22px"><input type="checkbox" id="force" /> 覆盖已有产物与计划缓存</label>
       </div>
 
       <div class="download-bar">
-        <button id="process-btn" class="primary" disabled>开始处理</button>
-        <button id="quota-preview-btn" class="secondary" disabled>知识点数量预览</button>
+        <button id="preview-btn" class="secondary">输入预览（零 LLM）</button>
+        <button id="process-btn" class="primary">开始处理</button>
         <button id="stop-btn" class="secondary hidden">停止</button>
-        <label class="checkbox-field"><input type="checkbox" id="force" /> 覆盖已存在文件（含分块缓存；不勾选时自动跳过已处理完的块，断点续跑）</label>
         <span id="process-summary" class="summary"></span>
       </div>
-      <ul id="task-list" class="download-list"></ul>
-      <div id="quota-preview" class="hidden"></div>
+      <div id="preview-box" class="hidden"></div>
+      <ul id="job-log" class="download-list process-log"></ul>
     </section>
 
-    <!-- 浏览分块与问题 -->
+    <!-- 浏览 -->
     <section class="card">
-      <h2>浏览（分块 + 知识清单 + 复杂度关系计划 + 问题审阅）</h2>
-      <p class="hint">查看指定 <code>-chunks.jsonl</code> 的每个文本块内容、Step 1 知识清单、Step 2–6 复杂度关系计划及生成的问题（问题后标注 Level 1/2/3、planId 与知识目标）。生成完成后工作流停在「待人工审阅」：逐问接受 / 拒绝 / 编辑，完成后点「完成审阅」；重合度复核为可选步骤，可随时手动运行。同一源文件可能在多个目录产生过结果，下方「结果位置」默认选最新，可切换旧结果。浏览的同时会在输出目录生成 <code>&lt;stem&gt;-q-review.md</code>（离线浏览）。运行中的分块缓存（<code>&lt;stem&gt;-q-parts/</code>）会以「运行中」标记一并显示。</p>
+      <h2>浏览与人工审阅</h2>
+      <p class="hint">支持多目录（多教材）合并预览：点「选择…」确认目录（或粘贴路径点「添加目录」）后，<b>自动识别下方全部问题产物并展开为具体目录清单</b>——选 <code>…/q</code> 识别 individual 与 within-group，选 <code>…/try</code> 一次识别全部教材；清单中可<b>勾选/叉掉</b>控制每个目录是否参与预览。每个问题标注来源目录/run；「🔎 单问详情」展开含各教材来源上下文与质控结果的详情。</p>
+      <div id="browse-dirs"></div>
+      <div class="download-bar">
+        <input type="text" id="browse-dir-input" placeholder="粘贴输出目录，或点「选择…」浏览服务端目录" style="flex: 1" />
+        <button id="browse-dir-pick" class="secondary mini" type="button">选择…</button>
+        <button id="browse-dir-add" class="secondary mini" type="button">添加目录</button>
+        <button id="browse-dir-clear" class="secondary mini" type="button">清空</button>
+      </div>
       <div class="settings-grid">
-        <label class="field">
-          <span>分块文件路径（可输入，也可点"选择文件"浏览）</span>
-          <div class="field-row">
-            <input type="text" id="browse-md" placeholder="/mnt/d/try/xxx/xxx-chunks/xxx-chunks.jsonl" style="width: 420px" />
-            <button id="browse-pick-btn" class="secondary" type="button">选择文件…</button>
-          </div>
+        <label class="field"><span>run 筛选</span><select id="browse-run" class="browser-select" style="width: 300px"><option value="">全部 run</option></select></label>
+        <label class="field"><span>generationType 筛选</span>
+          <select id="browse-type" class="browser-select" style="width: 220px">
+            <option value="">全部</option>
+            <option value="individual">Individual</option>
+            <option value="within_document_group">Within-document group</option>
+            <option value="cross_document_group">Cross-document group</option>
+          </select>
         </label>
-        <label class="field">
-          <span>结果位置（同一源文件可能有多处产物；默认最新）</span>
-          <div class="field-row">
-            <select id="browse-result-select" class="browser-select" style="width: 560px; max-width: 100%"><option value="">（先选择分块文件并浏览）</option></select>
-            <button id="browse-result-refresh-btn" class="secondary mini" type="button">刷新结果</button>
-          </div>
+        <label class="field"><span>状态筛选</span>
+          <select id="browse-status" class="browser-select" style="width: 160px">
+            <option value="">全部</option>
+            <option value="kept">保留</option>
+            <option value="excluded">剔除</option>
+          </select>
+        </label>
+        <label class="field"><span>质量控制筛选</span>
+          <select id="browse-qc" class="browser-select" style="width: 240px">
+            <option value="">全部质控结果</option>
+            <option value="failed">⚠ 未通过（全部）</option>
+            <option value="format">格式自查未通过</option>
+            <option value="qcheck">Q 检查未通过（质量问题）</option>
+            <option value="overlap">重合度未通过</option>
+            <option value="manual">人工拒绝</option>
+            <option value="passed">✔ 全部通过</option>
+            <option value="unchecked">未跑 Q 检查</option>
+          </select>
         </label>
       </div>
       <div class="download-bar">
-        <button id="browse-btn" class="primary">浏览</button>
-        <label class="checkbox-field"><input type="checkbox" id="browse-render-math" checked /> 渲染 LaTeX 公式</label>
-        <button id="browse-open-btn" class="secondary hidden">打开浏览文件所在目录</button>
-        <button id="selfcorrect-run-btn" class="secondary" type="button">自查纠错（对当前结果）</button>
-        <button id="workflow-finalize-btn" class="secondary" type="button">完成审阅（工作流 → finalized）</button>
-        <label class="field" title="只检查，不重跑问题生成"><span>重合度复核</span><select id="overlapcheck-scope"><option value="within">块内自查</option><option value="global" selected>跨块自查</option></select></label>
-        <label class="checkbox-field" title="仅块内自查有效；跨块仍按批检查全部问题"><input type="checkbox" id="overlapcheck-only-flagged" checked /> 仅复查已有重合 chunk（块内）</label>
-        <button id="overlapcheck-run-btn" class="secondary" type="button">只检查</button>
+        <button id="browse-btn" class="primary">浏览 / 刷新合并预览</button>
+        <span class="summary">质量控制：</span>
+        <button id="qc-format-btn" class="secondary" type="button">运行规则式格式自查（即时）</button>
+        <button id="qc-qcheck-btn" class="secondary" type="button">运行 Q 检查（judge 打分）</button>
+        <button id="qc-overlap-btn" class="secondary" type="button">重合度复核（LLM）</button>
+      </div>
+      <div id="qc-summary" class="hint"></div>
+      <div class="download-bar">
+        <button id="selfcorrect-run-btn" class="secondary" type="button">自查纠错（对当前 run）</button>
+        <button id="workflow-finalize-btn" class="secondary" type="button">完成审阅（→ finalized）</button>
         <span id="browse-summary" class="summary"></span>
       </div>
       <div id="workflow-status" class="hint"></div>
-      <div id="ga-stats" class="ga-stats hidden"></div>
-      <div id="browse-layout" class="browse-layout hidden">
-        <ul id="chunk-list" class="chunk-list"></ul>
-        <div id="chunk-detail" class="chunk-detail"></div>
-      </div>
-
-      <h3 class="field-label">该文献重合度自查提示词预览</h3>
-      <p class="hint">只预览 qOverlap 的块内 + 跨块重合度自查提示词（用示例问题展示模板填充效果；不调用 LLM）。项目全部运行时提示词请到下方设置区「提示词库」下拉查看。</p>
-      <div class="download-bar">
-        <button id="pprev-btn" class="secondary">生成该文献重合度自查预览</button>
-        <span id="pprev-path" class="summary"></span>
-      </div>
-      <div class="field hidden" id="pprev-box">
-        <textarea id="pprev-text" rows="14" spellcheck="false"></textarea>
-      </div>
+      <div id="browse-list" class="browse-list"></div>
+      <div id="q-detail" class="hidden"></div>
     </section>
 
-    <!-- 文件选择弹窗（服务端目录浏览） -->
+    <!-- 文件选择弹窗 -->
     <div id="pick-modal" class="pick-modal hidden">
       <div class="pick-dialog">
         <div class="pick-head">
           <button id="pick-top-btn" class="secondary mini" type="button">回到根目录</button>
-          <input type="text" id="pick-path" placeholder="/mnt/d/try" style="flex: 1" />
+          <input type="text" id="pick-path" placeholder="/" style="flex: 1" />
           <button id="pick-go-btn" class="secondary mini" type="button">前往</button>
           <button id="pick-choose-btn" class="primary mini hidden" type="button">选择当前目录</button>
           <button id="pick-close-btn" class="secondary mini" type="button">关闭</button>
         </div>
         <ul id="pick-list" class="pick-list"></ul>
-        <p class="hint" id="pick-hint">点击 📁 进入子目录，点击 📄 选择该 -chunks.jsonl 文件。隐藏目录与 "MinerU output" 已过滤。</p>
+        <p class="hint">点击 📁 进入子目录，点击 📄 选择该文件。</p>
       </div>
     </div>
 
     <!-- 设置 -->
     <section class="card">
       <h2>设置</h2>
-      <div class="settings-grid">
-        <label class="field">
-          <span>生成语言（zh-CN 选项保留，但提示词统一英文）</span>
-          <select id="set-language" class="browser-select">
-            <option value="en">en（英文问题）</option>
-            <option value="zh-CN">zh-CN（保留选项；使用英文提示词）</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>问题策略流程（复杂度驱动：知识提取 → 个体评估 → 关系图 → Level 1/2/3 生成）</span>
-          <input type="text" value="complexity-driven（固定：十步架构）" disabled style="width: 260px" />
-        </label>
-        <label class="field">
-          <span>复杂度层级（L1 单知识点 / L2 已验证成对关系 / L3 多知识点整合）</span>
-          <input type="text" value="Level 1 — Individual / Level 2 — Pairwise / Level 3 — Multi-knowledge" disabled style="width: 480px" />
-        </label>
-        <label class="field">
-          <span>每 N 字符提取约 1 个知识点（只引导 Step 1；最终数量由评估与关系图决定）</span>
-          <input type="text" id="set-qgl" style="width: 160px" />
-        </label>
-        <label class="field">
-          <span>逐文件间隔（秒）</span>
-          <input type="text" id="set-interval" style="width: 120px" />
-        </label>
-        <label class="checkbox-field" style="margin-top: 22px"><input type="checkbox" id="set-deriv-append" checked /> 前提附加进 chunkContent（q-a 可答前提类问题）</label>
-      </div>
-
-      <h3 class="field-label">模型（本地 llama-server 请在外部自行启动，如 llama-server -m &lt;gguf&gt; -c &lt;ctx&gt; --port 8080；接口地址填入下方）</h3>
+      <h3 class="field-label">模型</h3>
       <div id="models-box"></div>
-
-      <h3 class="field-label">阶段</h3>
+      <h3 class="field-label">上下文预算（字符；超限透明截断并记录，装不下 → context_overflow 不生成）</h3>
+      <div class="settings-grid">
+        <label class="field"><span>单 chunk 正文上限</span><input type="text" id="ctx-per-chunk" style="width: 140px" /></label>
+        <label class="field"><span>整包上下文上限</span><input type="text" id="ctx-max" style="width: 140px" /></label>
+        <label class="field"><span>群成员 chunk 数上限</span><input type="text" id="ctx-max-chunks" style="width: 140px" /></label>
+        <label class="checkbox-field" style="margin-top: 22px"><input type="checkbox" id="ctx-premise" checked /> 前提包纳入上下文</label>
+        <label class="checkbox-field" style="margin-top: 22px"><input type="checkbox" id="ctx-evidence" checked /> 证据全文纳入</label>
+      </div>
+      <h3 class="field-label">阶段（默认只执行生成 + 规则式格式自查；其余可选）</h3>
       <div class="check-grid">
-        <label class="checkbox-field"><input type="checkbox" id="st-qgen" checked /> 知识提取 + 关系分析（primary）</label>
-        <label class="checkbox-field"><input type="checkbox" id="st-relanalysis" checked /> 关系分析（Step 3–6：候选配对 / 关系验证 / 多知识组验证；关则只生成 Level 1）</label>
-        <label class="checkbox-field"><input type="checkbox" id="st-gen-individual" checked /> Level 1 个体问题生成</label>
-        <label class="checkbox-field"><input type="checkbox" id="st-gen-pairwise" checked /> Level 2 成对关系问题生成</label>
-        <label class="checkbox-field"><input type="checkbox" id="st-gen-multi" checked /> Level 3 多知识整合问题生成</label>
-        <label class="checkbox-field"><input type="checkbox" id="st-qcheck" checked /> Q 检查（judge，阈值 <input type="text" id="st-qcheck-th" style="width: 46px" value="4" />，批 <input type="text" id="st-qcheck-bs" style="width: 46px" value="8" />）</label>
-        <label class="checkbox-field"><input type="checkbox" id="st-qoverlap" /> 重合度自查（可选，默认关闭：生成后先人工审阅；需要自动运行时勾选，阈值 <input type="text" id="st-qoverlap-th" style="width: 46px" value="70" />%；提示词见设置区「提示词库」）</label>
-        <label class="checkbox-field"><input type="checkbox" id="st-qoverlap-global" checked /> 跨块重合度自查（仅当块内重合度开启时生效；也可随时在浏览区手动运行，批 <input type="text" id="st-qoverlap-gbs" style="width: 46px" value="30" /> 问/次）</label>
-        <label class="checkbox-field"><input type="checkbox" id="st-samplecheck" checked /> 抽样对比检查（judge 对抽中块独立生成参考问题并对比，抽 <input type="text" id="st-samplecheck-n" style="width: 46px" value="5" /> 块）</label>
-        <label class="checkbox-field"><input type="checkbox" id="st-fmtllm" checked /> 问题格式自查（LLM，判"能否脱离来源文本独立成立"，与 Q 检查共用同一个 judge 模型，批 <input type="text" id="st-fmtllm-bs" style="width: 46px" value="16" />；规则式来源表述拦截恒在）</label>
-        <label class="checkbox-field"><input type="checkbox" id="st-selfcorrect" /> 自查修正（遗留可选；手工按钮仍可用）</label>
-        <label class="checkbox-field"><input type="checkbox" id="st-multiturn" checked /> 多轮追问（数学轨/引用问题成链，逐轮生成前提/假设追问；追问无法自动回定位证据时仍保留，evidence=null）</label>
-        <label class="checkbox-field"><input type="checkbox" id="st-mt-series" checked /> 同一自动回定位证据的问题合并为系列链（Level 1→2→3 深入顺序）</label>
-        <label class="field"><span>非系列成链问题的追问轮数上限</span><input type="text" id="st-mt-rounds" style="width: 60px" value="1" /></label>
+        <label class="checkbox-field"><input type="checkbox" id="st-qcheck" /> Q 检查（judge 质量分析：科学价值/自含性/可答性/非重复，二元通过判定，批 <input type="text" id="st-qcheck-bs" style="width: 46px" value="8" />；不查格式——由规则式格式自查负责）</label>
+        <label class="checkbox-field"><input type="checkbox" id="st-fmtllm" /> LLM 格式自查（judge；规则式恒在）</label>
+        <label class="checkbox-field"><input type="checkbox" id="st-qoverlap" /> 重合度自查（默认关；浏览区可手动复核，阈值 <input type="text" id="st-qoverlap-th" style="width: 46px" value="70" />%）</label>
+        <label class="checkbox-field"><input type="checkbox" id="st-multiturn" /> 多轮追问</label>
       </div>
       <h3 class="field-label">提示词库（全部运行时提示词统一预览）</h3>
-      <p class="hint">这里集中列出项目会发给 LLM 的全部提示词：Step 1 知识提取、Step 2 个体评估、Step 4 成对关系验证、Step 6 多知识整合验证、Step 7/8/9 三分支问题生成、多轮追问、重合度自查、格式自查、Q 检查、抽样对比。Step 3/5 为确定性代码，不列为 LLM 提示词。选择下拉项即可查看模板全文与占位符说明；模板中的 <code>{{...}}</code> 在运行时由代码注入。十步提示词为内置模板（单一事实源：server/prompts.js）；遗留逐 GA 基础模板仅供自查修正/抽样对比参考问题在后台使用，不再作为活动生成提示词列出。</p>
+      <p class="hint">上游知识点/知识群由上游项目负责；本项目提示词仅覆盖问题生成与质量管理。四类生成/评估 + 检查类，全部与运行时同源（server/prompts.js）。</p>
       <div class="download-bar">
         <select id="prompt-lib-select"></select>
         <span id="prompt-lib-summary" class="summary"></span>
       </div>
       <p id="prompt-lib-desc" class="hint"></p>
-      <div class="field">
-        <textarea id="prompt-lib-text" rows="18" readonly spellcheck="false"></textarea>
+      <div class="field"><textarea id="prompt-lib-text" rows="16" readonly spellcheck="false"></textarea></div>
+      <div class="download-bar">
+        <button id="pprev-btn" class="secondary">落盘提示词预览（到输出目录）</button>
+        <span id="pprev-path" class="summary"></span>
       </div>
     </section>
 
     <!-- 日志 -->
     <section class="card">
       <h2>处理日志</h2>
-      <div class="download-bar">
-        <button id="clear-log-btn" class="secondary">清空日志</button>
-      </div>
+      <div class="download-bar"><button id="clear-log-btn" class="secondary">清空日志</button></div>
       <ul id="process-log" class="download-list process-log"></ul>
     </section>
   </main>
 
   <footer class="app-footer">
-    <p>chunks-q：链路 downloader → pdf-md → md-clean → md-chunks → <strong>chunks-q</strong> → q-a；上游分块由 md-chunks（端口 3216）完成。</p>
+    <p>chunks-q-factual：上游 md-chunks-factual（chunks/知识点/评估）与 chunks-knowledge（知识群）→ <strong>本项目问题生成</strong> → q-a（答案生成）。</p>
   </footer>
 
-  <script src="vendor/katex/katex.min.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
