@@ -521,6 +521,35 @@ async function doBrowse() {
 }
 
 const TYPE_LABEL = { individual: "Individual", within_document_group: "教材内群", cross_document_group: "跨教材群" };
+/** KaTeX 就地编译（$...$、$$...$$、\(...\)）；无公式或库缺失时保持原文。 */
+function typesetMath(el) {
+  if (!el || !window.renderMathInElement) return;
+  const t = el.textContent || "";
+  if (!t.includes("$") && !t.includes("\\(")) return;
+  try {
+    renderMathInElement(el, {
+      delimiters: [
+        { left: "$$", right: "$$", display: true },
+        { left: "$", right: "$", display: false },
+        { left: "\\(", right: "\\)", display: false },
+      ],
+      // chunk 原文在 <pre> 里——不能忽略 pre，否则公式不渲染
+      ignoredTags: ["script", "noscript", "style", "textarea", "code", "option"],
+      throwOnError: false,
+    });
+  } catch { /* 渲染失败保留原文 */ }
+}
+/** 折叠内容懒渲染：首次展开（如 chunk 原文）时才编译公式，避免整页上千公式 upfront 渲染。 */
+function lazyMath(detailsEl) {
+  if (!detailsEl || detailsEl.dataset.mathLazy) return;
+  detailsEl.dataset.mathLazy = "1";
+  detailsEl.addEventListener("toggle", () => {
+    if (detailsEl.open && !detailsEl.dataset.mathDone) {
+      detailsEl.dataset.mathDone = "1";
+      typesetMath(detailsEl);
+    }
+  });
+}
 const MR_LABEL = { accepted: "✅ 已接受", rejected: "🚫 已拒绝", edited: "✏️ 已编辑" };
 
 function qcFailReason(q) {
@@ -638,6 +667,7 @@ function buildQItem(q, opts = {}) {
   span.textContent = " " + q.question;
   line.appendChild(span);
   li.appendChild(line);
+  if ((q.question || "").includes("$")) typesetMath(line);
 
   // 单 chunk 视角：问题下方直接给出知识点命题行
   if (opts.inlineKp) {
@@ -649,6 +679,7 @@ function buildQItem(q, opts = {}) {
       if (kp) p.innerHTML = `↳ <span class="kp-type">${esc(ktLabel(kp.knowledgeType))}</span><span class="kp-id">${esc(kp.id)}</span>${esc(kp.proposition)}`;
       else p.innerHTML = `↳ <span class="kp-id">${esc(nodeId)}</span>`;
       li.appendChild(p);
+      if (kp && (kp.proposition || "").includes("$")) typesetMath(p);
     }
   }
 
@@ -733,6 +764,7 @@ function renderChunkView(box, pool) {
       pre.textContent = sc.content;
       cc.appendChild(pre);
       grp.appendChild(cc);
+      if ((sc.content || "").includes("$")) lazyMath(cc);
     }
     const ol = document.createElement("ol");
     ol.className = "q-list";
@@ -801,6 +833,7 @@ function buildDetail(q) {
     pre.textContent = sc.content;
     p.appendChild(pre);
     det.appendChild(p);
+    if ((sc.content || "").includes("$")) typesetMath(p);
   }
   if (!scs.length) {
     const p = document.createElement("p");
