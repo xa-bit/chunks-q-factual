@@ -113,6 +113,13 @@
         <button id="browse-dir-clear" class="secondary mini" type="button">清空</button>
       </div>
       <div class="settings-grid">
+        <label class="field"><span>浏览视角</span>
+          <select id="browse-view" class="browser-select" style="width: 200px">
+            <option value="">全部（问题视角）</option>
+            <option value="single">单 chunk（chunk 视角）</option>
+            <option value="multi">多 chunks</option>
+          </select>
+        </label>
         <label class="field"><span>run 筛选</span><select id="browse-run" class="browser-select" style="width: 300px"><option value="">全部 run</option></select></label>
         <label class="field"><span>generationType 筛选</span>
           <select id="browse-type" class="browser-select" style="width: 220px">

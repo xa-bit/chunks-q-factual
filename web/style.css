@@ -210,3 +210,24 @@ button.mini { padding: 2px 10px; font-size: 12px; }
 .mr-accepted { background: #dcfce7; color: #15803d; }
 .mr-rejected { background: #fee2e2; color: #b91c1c; }
 .mr-edited { background: #dbeafe; color: #1d4ed8; }
+/* ---- 浏览视角：单 chunk 分组 + 知识点卡片 ---- */
+.chunk-group { border: 1px solid var(--border, #dcdcdc); border-radius: 8px; margin: 10px 0; background: var(--bg, #fff); }
+.chunk-group > summary { cursor: pointer; padding: 9px 12px; font-size: 13.5px; font-weight: 700; list-style-position: inside; background: rgba(26,86,219,.04); border-radius: 8px; }
+.chunk-group[open] > summary { border-bottom: 1px solid var(--border, #e3e3e3); }
+.chunk-group > .chunk-card { margin: 8px 10px 0; }
+.chunk-group > .q-list { margin: 8px 10px 10px; }
+.q-kp-line { margin: 3px 0 0; font-size: 12.5px; color: var(--muted, #555); line-height: 1.5; padding-left: 6px; }
+.q-kp-line .kp-type { vertical-align: 1px; }
+.q-kp-line .kp-id { color: var(--muted, #999); }
+.sec-title { font-size: 13px; font-weight: 600; color: var(--accent, #1a56db); margin: 10px 0 4px; }
+.kp-list { display: flex; flex-direction: column; gap: 5px; }
+.kp-card { background: rgba(26, 86, 219, .06); border-left: 3px solid var(--accent, #1a56db); border-radius: 0 6px 6px 0; padding: 6px 9px; font-size: 13px; line-height: 1.5; }
+.kp-card.kp-missing { background: rgba(0,0,0,.03); border-left-color: #bbb; color: #888; font-size: 12px; }
+.kp-type { display: inline-block; background: var(--accent, #1a56db); color: #fff; border-radius: 4px; font-size: 11px; padding: 1px 6px; margin-right: 7px; vertical-align: 1px; }
+.kp-id { font-family: ui-monospace, monospace; font-size: 11.5px; color: var(--muted, #777); margin-right: 7px; }
+.kp-prop { color: var(--fg, #222); }
+.chunk-card { border: 1px solid var(--border, #e3e3e3); border-radius: 6px; margin: 5px 0; background: var(--bg, #fafafa); }
+.chunk-card > summary { cursor: pointer; padding: 6px 9px; font-size: 12.5px; font-weight: 600; list-style-position: inside; }
+.chunk-card[open] > summary { border-bottom: 1px dashed var(--border, #e3e3e3); }
+.chunk-card pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 220px; overflow: auto; margin: 0; padding: 8px 10px; }
+.chunk-doc { color: var(--accent, #1a56db); }

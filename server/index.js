@@ -20,6 +20,7 @@ const { processQuestions, loadQuestionRows } = require("./pipeline");
 const { loadInputSet } = require("./input/input-adapter");
 const { outputPaths } = require("./scanner");
 const { loadState, saveState, MODEL_PROVIDERS, DEFAULT_SETTINGS } = require("./state");
+const { loadKnowledgeIndex, pruneIndex } = require("./kp-index");
 const { testModel, listModels } = require("./llm");
 
 const PORT = Number(process.env.PORT) || 3218;
@@ -596,6 +597,9 @@ async function handleApi(req, res, pathname, body) {
       manualRejected: questions.filter((q) => q.excludedBy === "manual").length,
       qChecked: questions.filter((q) => q.qCheck).length,
     };
+    // 知识点索引：自动发现产物目录附近的上游 knowledge jsonl，仅返回本批引用的 nodeId
+    const ki = loadKnowledgeIndex(outDirs);
+    const knowledgeMap = pruneIndex(ki.index, questions);
     return sendJson(res, 200, {
       ok: true,
       outDirs,
@@ -608,6 +612,9 @@ async function handleApi(req, res, pathname, body) {
       byGenerationType,
       qcSummary,
       questions,
+      knowledgeMap,
+      knowledgeFiles: ki.files,
+      knowledgeErrors: ki.parseErrors,
     });
   }
 
