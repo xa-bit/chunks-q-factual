@@ -35,7 +35,7 @@ function parseArgs(argv) {
     else if (a === "--doc") out.docs.push(argv[++i]);
     else if (a === "--out") out.out = argv[++i];
     else if (a === "--run") out.run = argv[++i];
-    else if (a === "--only") out.only = argv[++i].split(",").map((x) => x.trim()).filter(Boolean);
+    else if (a === "--only") out.only = argv[++i].split(",").map((x) => { x = x.trim(); return x === "basic" ? "individual_basic" : x; }).filter(Boolean);
     else if (a === "--per-chunk-max-chars") out.perChunkMaxChars = Number(argv[++i]);
     else if (a === "--max-context-chars") out.maxContextChars = Number(argv[++i]);
     else if (a === "--force") out.force = true;

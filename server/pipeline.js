@@ -13,16 +13,19 @@ const { chatCompletion, newTokenStats, recordUsage, preflightModel } = require("
 const {
   FORMAT_CHECK_PROMPT, QCHECK_PROMPT, OVERLAP_PROMPT, OVERLAP_GLOBAL_PROMPT,
   SAMPLE_COMPARE_PROMPT, FOLLOWUP_PROMPT,
-  INDIVIDUAL_GENERATION_PROMPT_EN, WITHIN_DOCUMENT_GROUP_GENERATION_PROMPT_EN,
+  INDIVIDUAL_GENERATION_PROMPT_EN,
+  INDIVIDUAL_BASIC_GENERATION_PROMPT_EN, WITHIN_DOCUMENT_GROUP_GENERATION_PROMPT_EN,
   CROSS_DOCUMENT_GROUP_GENERATION_PROMPT_EN,
   extractJson, fillTemplate,
 } = require("./prompts");
+const { buildBasicQuestionPlans } = require("./basic-plans");
 const { autoEvidence, seededShuffle, batchesOf } = require("./qutil");
 const { GENERATION_TYPE_ALIASES, ROLE_LABELS, trackForKnowledgeTargets } = require("./ga");
 const { chunksStem, outputPaths } = require("./scanner");
 const { loadChunksFile, loadQuestionsFile, writeReviewFile } = require("./review");
 const { buildAuditData, writeAuditFiles } = require("./audit");
 const { writeStatusFile } = require("./statusfile");
+const { writeBrowseFile } = require("./browsemd");
 const { sleep, nowIso } = require("./util");
 const { loadInputSet } = require("./input/input-adapter");
 const { buildIndividualContextPacket, buildGroupContextPacket, resolveGroupMembers, DEFAULT_CONTEXT_OPTIONS } = require("./input/source-resolver");
@@ -104,6 +107,7 @@ function toQuestionRow(q, i, run) {
     gaPair: alias,
     perspective: alias,
     generationType: q.generationType,
+    questionLevel: q.generationType === "individual_basic" ? "basic" : "advanced",
     scope: q.scope,
     groupSize: (q.knowledgeTargets || []).length,
     groupId: q.groupId || null,
@@ -151,6 +155,18 @@ function buildGenerationPlans(inputSet, settings) {
     const packet = buildIndividualContextPacket({ plan, node, indexes: inputSet.indexes, options: ctxOpt });
     plans.push(plan);
     packets.set(plan.planId, packet);
+    // 基础问计划（Basic batch）：每个概念槽一个计划，与个体问共享同一上下文包；
+    // disposition 沿用知识点评估（生成阶段同样排除 exclude）。
+    const disposition = (node.individualAssessment && node.individualAssessment.disposition) || "conditional";
+    for (const slot of buildBasicQuestionPlans(node)) {
+      const bPlan = {
+        planId: `bas::${node.nodeId}#${slot.slotIdx}`, generationType: "individual_basic", scope: "single_document",
+        groupId: null, documentIds: [node.documentId], nodeIds: [node.nodeId],
+        basicConcept: slot.concept, disposition,
+      };
+      plans.push(bPlan);
+      packets.set(bPlan.planId, packet);
+    }
   }
   for (const g of inputSet.groups) {
     if (g.decision === "rejected" || !g.nodeIds || g.nodeIds.length < 2) continue;
@@ -193,7 +209,7 @@ function readPlanCache(f) {
 
 function buildStats({ rows = [], plans = [], packets = new Map(), inputSet = {}, contextFailures = 0, sampleSummary = null }) {
   const byGenerationType = {};
-  for (const type of ["individual", "within_document_group", "cross_document_group"]) {
+  for (const type of ["individual", "individual_basic", "within_document_group", "cross_document_group"]) {
     byGenerationType[type] = { plans: 0, generated: 0, kept: 0, excluded: 0, failed: 0 };
   }
   for (const p of plans) { if (byGenerationType[p.generationType]) byGenerationType[p.generationType].plans++; }
@@ -253,8 +269,18 @@ function fenceForMd(content) {
 }
 
 function questionsOnlyMarkdown(run, rows) {
-  const lines = [`# Questions: ${run}`, ""];
-  (rows || []).forEach((r, i) => lines.push(`${i + 1}. ${r.question}`));
+  const basic = (rows || []).filter((r) => r.questionLevel === "basic");
+  const advanced = (rows || []).filter((r) => r.questionLevel !== "basic");
+  if (!basic.length) {
+    const lines = [`# Questions: ${run}`, ""];
+    advanced.forEach((r, i) => lines.push(`${i + 1}. ${r.question}`));
+    lines.push("");
+    return lines.join("\n") + "\n";
+  }
+  const lines = [`# Questions: ${run}`, "", `## Basic（基础问 · ${basic.length}）`, ""];
+  basic.forEach((r, i) => lines.push(`B${i + 1}. ${r.question}`));
+  lines.push("", `## Advanced（进阶问 · ${advanced.length}）`, "");
+  advanced.forEach((r, i) => lines.push(`${i + 1}. ${r.question}`));
   lines.push("");
   return lines.join("\n") + "\n";
 }
@@ -274,6 +300,7 @@ function questionsWithKnowledgeMarkdown(run, rows, knowledgeRows) {
     lines.push("");
     const meta = [];
     meta.push(`generationType: ${r.generationType || "—"}`);
+    if (r.questionLevel) meta.push(`level: ${r.questionLevel}`);
     if (r.groupId) meta.push(`group: ${r.groupId}${r.groupTitle ? `（${r.groupTitle}）` : ""}`);
     meta.push(`documents: ${(r.documentIds || []).join(", ") || "—"}`);
     meta.push(`chunks: ${(r.chunkRefs || []).map((c) => c.chunkId).join(", ") || "—"}`);
@@ -353,6 +380,7 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
   const { plans, packets } = buildGenerationPlans(inputSet, settings);
   const typeEnabled = {
     individual: onlyTypes ? onlyTypes.includes("individual") : settings.pipeline.generation?.individual !== false,
+    individual_basic: onlyTypes ? onlyTypes.includes("individual_basic") : settings.pipeline.generation?.individualBasic !== false,
     within_document_group: onlyTypes ? onlyTypes.includes("within_document_group") : mode === "single" ? settings.pipeline.generation?.withinGroups !== false : false,
     cross_document_group: onlyTypes ? onlyTypes.includes("cross_document_group") : mode === "cross",
   };
@@ -375,6 +403,7 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
   // 4. 计划缓存
   const promptMd5s = {
     individual: md5s(INDIVIDUAL_GENERATION_PROMPT_EN),
+    individual_basic: md5s(INDIVIDUAL_BASIC_GENERATION_PROMPT_EN),
     within_document_group: md5s(WITHIN_DOCUMENT_GROUP_GENERATION_PROMPT_EN),
     cross_document_group: md5s(CROSS_DOCUMENT_GROUP_GENERATION_PROMPT_EN),
   };
@@ -395,6 +424,9 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
 
   // 5. 生成
   const individualPlans = toGenerate.filter((p) => p.generationType === "individual" && p.disposition !== "exclude");
+  const basicPlans = toGenerate.filter((p) => p.generationType === "individual_basic" && p.disposition !== "exclude");
+  const basicExcluded = toGenerate.filter((p) => p.generationType === "individual_basic" && p.disposition === "exclude");
+  if (basicExcluded.length) log(`上游评估 exclude：${basicExcluded.length} 个基础问计划不生成（随知识点）`);
   const withinPlans = toGenerate.filter((p) => p.generationType === "within_document_group");
   const crossPlans = toGenerate.filter((p) => p.generationType === "cross_document_group");
   const excludedByAssessment = toGenerate.filter((p) => p.generationType === "individual" && p.disposition === "exclude");
@@ -418,6 +450,18 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
     for (const it of r.items) {
       const key = planCacheKey({ plan: it.plan, packet: it.packet, run, settings, model, modelSig, promptMd5s });
       writePlanCache(planCacheFile(partsDir, key), { planId: it.planId, generationType: "individual", question: it.question, tokens: it.tokens || null, status: "completed", completedAt: nowIso() });
+    }
+  }
+  if (basicPlans.length) {
+    log(`Basic 生成：${basicPlans.length} 个基础问计划…`);
+    const packetsById = new Map(basicPlans.map((p) => [p.planId, packets.get(p.planId)]));
+    const r = await runIndividualGeneration({ plans: basicPlans, packets: packetsById, model, settings, tokens, log, stop, signal, onPrompt: recordPrompt, basic: true });
+    items.push(...r.items);
+    for (const rec of r.planRecords) planRecords.push({ generationType: "individual_basic", ...rec });
+    for (const pr of r.prompts) recordPrompt(pr);
+    for (const it of r.items) {
+      const key = planCacheKey({ plan: it.plan, packet: it.packet, run, settings, model, modelSig, promptMd5s });
+      writePlanCache(planCacheFile(partsDir, key), { planId: it.planId, generationType: "individual_basic", question: it.question, tokens: it.tokens || null, status: "completed", completedAt: nowIso() });
     }
   }
   if (withinPlans.length) {
@@ -528,6 +572,8 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
   }
   fs.writeFileSync(paths.stats, JSON.stringify({ run, createdAt: nowIso(), pipeline: PIPELINE_VERSION, stats: fullStats }, null, 2), "utf8");
   writeReviewFile(paths, { run, inputPaths: documents.map((d) => d.chunksPath), groupsPath, rows, stats: fullStats, inputSet: { counts: v.counts, documents: v.documents } });
+  writeBrowseFile(paths, { run, rows, outDir, knowledgeMap: buildKnowledgeTraceData(inputSet) });
+  log(`已写出浏览导出：${path.basename(paths.browse)}`);
 
   // 审计
   const durationSec = Math.round((Date.now() - started) / 1000);
@@ -554,7 +600,7 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
     promptMd5: promptMd5s, quota: null,
     counts: { questions: rows.length, kept: keptRows.length, excluded: rows.length - keptRows.length },
     workflow,
-    files: { questions: path.basename(paths.q), questionsAll: path.basename(paths.qAll), plan: path.basename(paths.plan), stats: path.basename(paths.stats), review: path.basename(paths.review), audit: path.basename(paths.audit), auditJson: path.basename(paths.auditJson), status: path.basename(paths.status) },
+    files: { questions: path.basename(paths.q), questionsAll: path.basename(paths.qAll), plan: path.basename(paths.plan), stats: path.basename(paths.stats), review: path.basename(paths.review), browse: path.basename(paths.browse), audit: path.basename(paths.audit), auditJson: path.basename(paths.auditJson), status: path.basename(paths.status) },
   }, null, 2), "utf8");
 
   log(`已写出：${path.basename(paths.q)}（保留 ${keptRows.length}/${rows.length} 问）等 → ${outDir}`);

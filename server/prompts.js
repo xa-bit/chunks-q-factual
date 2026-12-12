@@ -137,6 +137,39 @@ Return exactly one assessment for every knowledge point in the inventory, using 
 ## Knowledge Inventory (upstream knowledge points found in this context)
 {{inventory}}`;
 
+const INDIVIDUAL_BASIC_GENERATION_PROMPT_EN = `# Role: Basic Scientific Question Writer (encyclopedia entry style)
+
+## Task
+
+Generate exactly one BASIC foundational question for each approved plan below. Each plan binds to one upstream knowledge point and ONE concept slot of that point. The question asks what the concept IS — the kind whose answer is a short encyclopedic definition, like a wiki entry ("What is the Boussinesq approximation?", "What are boundary conditions in fluid mechanics?").
+
+This basic batch is a SIBLING of the advanced individual batch: advanced questions test mechanisms and relationships; basic questions only test definitional/conceptual understanding of a single named concept. Do NOT generate analysis, mechanism, comparison, or "why/how" questions in this batch.
+
+## Rules
+
+- Match each supplied plan_id and node_id exactly; ask about the plan's stated concept, nothing else.
+- One concept per question; the concept must appear in the plan or the knowledge-point proposition — never invent concepts.
+- Test definitional understanding only: "What is X?", "What is X in <domain>?", "What does X mean?", "What are X?". No mechanism tracing, no causal reasoning, no quantitative derivation.
+- The question must stand alone: no "according to the passage", "in the text", "as mentioned above", "in this chapter", "the author states", figure/table/page/section references, or any document navigation.
+- Do not reveal the full definition in the question stem; the question should test it, not give it away. Standard scientific terminology and named concepts are not answer leakage.
+- Prefer 5-14 words, short and simple. One primary information target; no compound "and" requests.
+- Preserve established scientific terminology and standard named concepts. Do not introduce author-year citations.
+- Use general scientific knowledge only to interpret terminology; do not introduce unsupported mechanisms, values, or conclusions.
+- Return valid JSON only: [{"plan_id":"...","question":"..."}]
+Return exactly one object per plan. No answers, reasoning, evidence, perspectives, or extra fields.
+
+## Approved Basic Question Plans
+{{plans}}
+
+## Member Knowledge Points (upstream propositions)
+{{inventory}}
+
+## Source Context (authoritative)
+{{contextText}}
+
+## Question Language
+{{question_language}}`;
+
 const INDIVIDUAL_GENERATION_PROMPT_EN = `# Role: Scientific Individual Question Generation Expert
 
 ## Task
@@ -904,6 +937,7 @@ module.exports = {
   // 生成/评估（单一事实源：运行时 / 提示词库 / 审计共用）
   INDIVIDUAL_ASSESSMENT_PROMPT_EN,
   INDIVIDUAL_GENERATION_PROMPT_EN,
+  INDIVIDUAL_BASIC_GENERATION_PROMPT_EN,
   WITHIN_DOCUMENT_GROUP_GENERATION_PROMPT_EN,
   CROSS_DOCUMENT_GROUP_GENERATION_PROMPT_EN,
   jsonBlock,

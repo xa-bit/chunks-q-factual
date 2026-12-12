@@ -14,17 +14,18 @@ const { loadInputSet, sanitizeDocumentId } = require("../server/input/input-adap
 const { resolveGroupMembers, buildGroupContextPacket, buildIndividualContextPacket } = require("../server/input/source-resolver");
 const { validateInputSet } = require("../server/input/input-validator");
 const {
-  INDIVIDUAL_ASSESSMENT_PROMPT_EN, INDIVIDUAL_GENERATION_PROMPT_EN,
+  INDIVIDUAL_ASSESSMENT_PROMPT_EN, INDIVIDUAL_GENERATION_PROMPT_EN, INDIVIDUAL_BASIC_GENERATION_PROMPT_EN,
   WITHIN_DOCUMENT_GROUP_GENERATION_PROMPT_EN, CROSS_DOCUMENT_GROUP_GENERATION_PROMPT_EN,
   QCHECK_PROMPT, OVERLAP_PROMPT, OVERLAP_GLOBAL_PROMPT, FORMAT_CHECK_PROMPT, SAMPLE_COMPARE_PROMPT, FOLLOWUP_PROMPT,
   extractJson, fillTemplate,
 } = require("../server/prompts");
 const ga = require("../server/ga");
+const { buildBasicQuestionPlans, conceptSlotsOf } = require("../server/basic-plans");
 const knowledge = require("../server/generation");
 const { normalizeGenerated, knowledgeQuotaFor_removed } = {};
 const {
   toQuestionRow, buildStats, runFormatCheck, formatCheckQuestion,
-  buildChunkContent, loadQuestionRows, seededShuffle, PIPELINE_VERSION,
+  buildChunkContent, loadQuestionRows, seededShuffle, PIPELINE_VERSION, questionsOnlyMarkdown,
 } = require("../server/pipeline");
 const { sanitizeSettings, DEFAULT_SETTINGS, MODEL_PROVIDERS } = require("../server/state");
 const { chatUrls, normalizeEndpoint, newTokenStats, recordUsage, modelsUrls, parseModelList } = require("../server/llm");
@@ -151,11 +152,32 @@ check("四类生成/评估提示词存在且占位符正确", (() => {
     W.includes("{{plans}}") && W.includes("HYPOTHESIS") &&
     C.includes("genuinely requires integrating knowledge from multiple distinct textbooks") && C.includes("HYPOTHESIS") && C.includes("NOT be answerable by restating one textbook");
 })());
-check("提示词库覆盖全部运行时提示词（10 项，无知识发现类）", (() => {
+check("提示词库覆盖全部运行时提示词（11 项，无知识发现类）", (() => {
   const lib = listPromptLibrary(DEFAULT_SETTINGS);
   const keys = lib.prompts.map((p) => p.key);
-  return ["individual-assessment", "individual-generation", "within-group-generation", "cross-group-generation", "followup", "overlap", "overlap-global", "format", "qcheck", "sample"].every((k) => keys.includes(k)) &&
+  return ["individual-assessment", "individual-generation", "individual-basic-generation", "within-group-generation", "cross-group-generation", "followup", "overlap", "overlap-global", "format", "qcheck", "sample"].every((k) => keys.includes(k)) &&
     !keys.some((k) => /knowledge-analysis|pairwise|multi-group/.test(k));
+})());
+console.log("== 基础问（Basic batch）：计划构建 / 提示词 / level 标签 / 分节 ==");
+check("基础问提示词：占位符齐全且含 batch 定位与禁导航/禁答案泄漏约束", INDIVIDUAL_BASIC_GENERATION_PROMPT_EN.includes("{{plans}}") && INDIVIDUAL_BASIC_GENERATION_PROMPT_EN.includes("{{inventory}}") && INDIVIDUAL_BASIC_GENERATION_PROMPT_EN.includes("{{contextText}}") && INDIVIDUAL_BASIC_GENERATION_PROMPT_EN.includes("{{question_language}}") && INDIVIDUAL_BASIC_GENERATION_PROMPT_EN.includes("BASIC foundational question") && INDIVIDUAL_BASIC_GENERATION_PROMPT_EN.includes("according to the passage") && INDIVIDUAL_BASIC_GENERATION_PROMPT_EN.includes("Do not reveal") && INDIVIDUAL_BASIC_GENERATION_PROMPT_EN.includes("never invent concepts"));
+check("概念槽：非泛指锚点 ≥60% 词命中才成槽；泛指词只兜底；不足阈值排除", (() => {
+  const n = { proposition: "The Boussinesq approximation treats density as constant except where it multiplies gravity, making oceanic flow effectively incompressible.", keyEntities: ["ocean", "Boussinesq approximation"], keyProcesses: ["incompressibility approximation", "gravity adjustment"] };
+  const { slots, genericFallback } = conceptSlotsOf(n);
+  return JSON.stringify(slots) === JSON.stringify(["Boussinesq approximation"]) && genericFallback.includes("ocean") && !slots.includes("ocean") && !slots.includes("incompressibility approximation");
+})());
+check("数量判定：clamp(槽数,1,3)；零槽兜底命题核心主张", (() => {
+  const many = { proposition: "a b c d e f g h", keyEntities: ["a", "b", "c", "d", "e"], keyProcesses: [] };
+  const none = { proposition: "The ocean is vast.", keyEntities: [], keyProcesses: [] };
+  return buildBasicQuestionPlans(many).length === 3 && buildBasicQuestionPlans(none).length === 1 && buildBasicQuestionPlans(none)[0].concept === "the core claim of this knowledge point";
+})());
+check("questionsOnlyMarkdown：基础问独立小节（B 前缀），无基础问保持扁平清单", (() => {
+  const mixed = [
+    { question: "What is X?", questionLevel: "basic" },
+    { question: "How does X regulate Y?", questionLevel: "advanced" },
+  ];
+  const md = questionsOnlyMarkdown("run-x", mixed);
+  const flat = questionsOnlyMarkdown("run-x", [{ question: "How does X regulate Y?", questionLevel: "advanced" }]);
+  return md.includes("## Basic（基础问 · 1）") && md.includes("B1. What is X?") && md.includes("## Advanced（进阶问 · 1）") && flat.startsWith("# Questions: run-x") && !flat.includes("## Basic");
 })());
 check("Q 检查（二元质量判定）占位符与四维标准", QCHECK_PROMPT.includes("{{questions}}") && QCHECK_PROMPT.includes("strict binary decision") && ["Scientific Value", "Semantic Self-containedness", "Answerability", "Non-duplication"].every((x) => QCHECK_PROMPT.includes(x)) && !/score 1-5/i.test(QCHECK_PROMPT));
 
@@ -229,6 +251,37 @@ console.log("== 人工审阅（reviewops） ==");
 console.log("== 审阅/审计/状态产物 ==");
 const md = review.reviewMarkdown({ run: "docA-run", inputPaths: ["/x-chunks.jsonl"], groupsPath: "/g.jsonl", rows: [row, { ...row, id: "docA-run-q2", excluded: true, excludedBy: "format", manualReview: null, exclusionReason: "hits", generationType: "individual", scope: "single_document", groupId: null, groupTitle: null, planId: "ind::K1", perspective: "descriptive", gaPair: "descriptive", complexityLevel: 1 }], stats, inputSet: { counts: inputSet.validation.counts } });
 check("审阅 md：按 generationType 分节 + ❌ + 来源标注", md.includes("Individual questions") && md.includes("Within-document group questions") && md.includes("❌") && md.includes("(documentId:") && md.includes("Inputs:"));
+
+console.log("== 浏览导出 md（browsemd） ==");
+{
+  const browse = require("../server/browsemd");
+  const singleQ = {
+    id: "run-q1", question: "What is $\\alpha$?", generationType: "individual",
+    knowledgeTargets: ["D::chunk-001::K1"], documentIds: ["D"],
+    sourceContexts: [{ documentId: "D", documentTitle: "Doc D", chunkId: "chunk-001", chapterPath: ["Ch 1"], content: "text with $\\beta$ math" }],
+    excluded: false, manualReview: null, groupId: null, groupTitle: null,
+  };
+  const crossQ = {
+    id: "run-q2", question: "Cross $E=mc^2$?", generationType: "cross_document_group",
+    knowledgeTargets: ["D::chunk-001::K1", "D::chunk-002::K2"], documentIds: ["D"],
+    groupId: "G1", groupTitle: "T",
+    sourceContexts: [
+      { documentId: "D", documentTitle: "Doc D", chunkId: "chunk-001", chapterPath: ["Ch 1"], content: "c1 $$x^2$$" },
+      { documentId: "D", documentTitle: "Doc D", chunkId: "chunk-002", chapterPath: ["Ch 2"], content: "c2" },
+    ],
+    excluded: true, excludedBy: "format", manualReview: null,
+  };
+  const kps = [{ id: "D::chunk-001::K1", proposition: "P one with $\\gamma$", knowledgeType: "fact", documentId: "D", chunkId: "chunk-001" }];
+  const bmd = browse.browseMarkdown({ run: "run", rows: [singleQ, crossQ], knowledgeMap: kps });
+  check("browse md：Part1 按 chunk 分组 + 知识点行", bmd.includes("Part 1 · Chunk-internal") && bmd.includes("📄 Doc D · chunk-001") && bmd.includes("P one with"));
+  check("browse md：Part2 问题→知识点→来源 chunks", bmd.includes("Part 2 · Cross-chunk") && bmd.includes("Knowledge points (2)") && bmd.includes("Source chunks (2)") && bmd.includes("#### chunk-002"));
+  check("browse md：LaTeX 原样保留（$...$ / $$...$$ 不被转义）", bmd.includes("$\\alpha$") && bmd.includes("$\\beta$") && bmd.includes("$$x^2$$") && !bmd.includes("\\$"));
+  check("browse md：excluded 问题标记保留", bmd.includes("❌ excluded"));
+  const bp = outputPaths(path.join(tmp, "bout"), "run");
+  fs.mkdirSync(path.dirname(bp.browse), { recursive: true });
+  browse.writeBrowseFile(bp, { run: "run", rows: [singleQ], knowledgeMap: kps });
+  check("writeBrowseFile 写出 -q-browse.md", fs.existsSync(bp.browse) && bp.browse.endsWith("-q-browse.md"));
+}
 const auditData = audit.buildAuditData({
   run: "docA-run", mode: "single", inputPaths: ["/x"], groupsPath: "/g", outDir: "/tmp", createdAt: "2026-01-01T00:00:00.000Z", durationSec: 5,
   settings: DEFAULT_SETTINGS, rows: [row], stats, tokens: { calls: 1, promptTokens: 10, completionTokens: 5, totalTokens: 15 },

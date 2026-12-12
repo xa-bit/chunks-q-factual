@@ -8,6 +8,7 @@
 const {
   INDIVIDUAL_ASSESSMENT_PROMPT_EN,
   INDIVIDUAL_GENERATION_PROMPT_EN,
+  INDIVIDUAL_BASIC_GENERATION_PROMPT_EN,
   WITHIN_DOCUMENT_GROUP_GENERATION_PROMPT_EN,
   CROSS_DOCUMENT_GROUP_GENERATION_PROMPT_EN,
   FOLLOWUP_PROMPT,
@@ -50,6 +51,14 @@ function listPromptLibrary(settings) {
       content: INDIVIDUAL_GENERATION_PROMPT_EN,
       stage: "Individual 生成（按 chunk 批量）",
       status: enabled("questionGen") && (pipeline.generation?.individual !== false) ? "启用" : "已关闭",
+    }),
+    entry({
+      key: "individual-basic-generation",
+      title: "Individual Basic：单知识点基础问生成（百科条目式）",
+      description: "每个概念槽一个 plan、一问：What is X? 百科条目式单概念定义问，与进阶批正交互补。{{plans}} 注入基础问计划（plan_id/node_id/concept），{{inventory}} 注入知识点命题，{{contextText}} 注入源 chunk 上下文，{{question_language}} 注入语言。数量由概念槽判定（clamp(槽数,1,3)，零槽兜底命题核心主张）。沿用进阶批全部约束：自含、禁文档导航、禁答案泄漏、保留术语。",
+      content: INDIVIDUAL_BASIC_GENERATION_PROMPT_EN,
+      stage: "Individual Basic 生成（按 chunk 批量）",
+      status: enabled("questionGen") && (pipeline.generation?.individualBasic !== false) ? "启用" : "已关闭",
     }),
     entry({
       key: "within-group-generation",

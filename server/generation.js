@@ -12,6 +12,7 @@ const { chatCompletion, newTokenStats, recordUsage } = require("./llm");
 const {
   INDIVIDUAL_ASSESSMENT_PROMPT_EN,
   INDIVIDUAL_GENERATION_PROMPT_EN,
+  INDIVIDUAL_BASIC_GENERATION_PROMPT_EN,
   WITHIN_DOCUMENT_GROUP_GENERATION_PROMPT_EN,
   CROSS_DOCUMENT_GROUP_GENERATION_PROMPT_EN,
   jsonBlock,
@@ -209,7 +210,11 @@ async function runIndividualAssessment({ inputSet, model, settings, tokens, log 
  * 个体问题生成（eligible + conditional；exclude 不生成）。同一 chunk 的计划合并为一次调用。
  * @returns {Promise<{items: Array<{planId, question}>, planRecords: Array, prompts: Array}>}
  */
-async function runIndividualGeneration({ plans, packets, model, settings, tokens, log = () => {}, stop = { stopped: false }, signal, onPrompt = () => {} }) {
+async function runIndividualGeneration({ plans, packets, model, settings, tokens, log = () => {}, stop = { stopped: false }, signal, onPrompt = () => {}, basic = false }) {
+  const TEMPLATE = basic ? INDIVIDUAL_BASIC_GENERATION_PROMPT_EN : INDIVIDUAL_GENERATION_PROMPT_EN;
+  const planPromptLine = (plan, pk) => basic
+    ? { plan_id: plan.planId, node_id: plan.nodeIds[0], concept: plan.basicConcept || "", proposition: pk.members[0].proposition }
+    : { plan_id: plan.planId, node_id: plan.nodeIds[0], disposition: plan.disposition || "eligible", proposition: pk.members[0].proposition };
   const byChunk = new Map();
   for (const plan of plans) {
     const packet = packets.get(plan.planId);
@@ -223,14 +228,9 @@ async function runIndividualGeneration({ plans, packets, model, settings, tokens
   const prompts = [];
   for (const [chunkKey, batch] of byChunk) {
     if (stop.stopped) break;
-    const planList = batch.map(({ plan, packet }) => ({
-      plan_id: plan.planId,
-      node_id: plan.nodeIds[0],
-      disposition: plan.disposition || "eligible",
-      proposition: packet.members[0].proposition,
-    }));
+    const planList = batch.map(({ plan, packet }) => planPromptLine(plan, packet));
     const packet = batch[0].packet;
-    const prompt = fillTemplate(INDIVIDUAL_GENERATION_PROMPT_EN, {
+    const prompt = fillTemplate(TEMPLATE, {
       plans: jsonBlock(planList),
       inventory: jsonBlock(packet.members.map((m) => ({ node_id: m.nodeId, proposition: m.proposition, knowledge_type: m.knowledgeType }))),
       contextText: packet.contextText,
@@ -242,8 +242,8 @@ async function runIndividualGeneration({ plans, packets, model, settings, tokens
       const callOnce = (planSubset) =>
         callJson({
           prompt: planSubset
-            ? fillTemplate(INDIVIDUAL_GENERATION_PROMPT_EN, {
-                plans: jsonBlock(planSubset.map(({ plan, packet: pk }) => ({ plan_id: plan.planId, node_id: plan.nodeIds[0], disposition: plan.disposition || "eligible", proposition: pk.members[0].proposition }))),
+            ? fillTemplate(TEMPLATE, {
+                plans: jsonBlock(planSubset.map(({ plan, packet: pk }) => planPromptLine(plan, pk))),
                 inventory: jsonBlock(planSubset.map(({ packet: pk }) => ({ node_id: pk.members[0].nodeId, proposition: pk.members[0].proposition }))),
                 contextText: planSubset[0].packet.contextText,
                 question_language: "English",
@@ -287,7 +287,7 @@ async function runIndividualGeneration({ plans, packets, model, settings, tokens
         items.push({ planId: it.planId, question: it.question, packet: entry.packet, plan: entry.plan, usage: null });
       }
       planRecords.push({ chunkKey, status: parsed.missing.length ? "partial" : "completed", total: batch.length, produced: produced.length, missing: parsed.missing, retries });
-      log(`  个体生成 ${chunkKey}：${produced.length}/${batch.length} 问${retries ? `（补齐 ${retries} 轮）` : ""}`);
+      log(`  ${basic ? "基础" : "个体"}生成 ${chunkKey}：${produced.length}/${batch.length} 问${retries ? `（补齐 ${retries} 轮）` : ""}`);
     } catch (e) {
       planRecords.push({ chunkKey, status: "failed", total: batch.length, produced: 0, error: e.message, missing: batch.map((b) => b.plan.planId) });
       log(`  个体生成失败（${chunkKey}，不影响其他块）：${e.message}`);
