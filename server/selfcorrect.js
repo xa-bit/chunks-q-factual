@@ -14,6 +14,7 @@ const { INDIVIDUAL_GENERATION_PROMPT_EN, WITHIN_DOCUMENT_GROUP_GENERATION_PROMPT
 const { autoEvidence, batchesOf } = require("./qutil");
 const { outputPaths } = require("./scanner");
 const { loadQuestionsFile, writeReviewFile } = require("./review");
+const { writeBrowseFile } = require("./browsemd");
 const { writeStatusFile } = require("./statusfile");
 const { buildStats } = require("./pipeline");
 const { summarizeRows } = require("./correction");
@@ -192,6 +193,7 @@ async function runStandaloneCorrection({ outDir, run, settings, log = () => {}, 
   writeJsonl(paths.q, keptRows);
   fs.writeFileSync(paths.stats, JSON.stringify({ run, createdAt: nowIso(), stats: fullStats }, null, 2), "utf8");
   writeReviewFile(paths, { run, rows, stats: fullStats });
+  writeBrowseFile(paths, { run, rows, outDir: path.dirname(paths.qAll) });
   const targetPath = paths.correction;
   const corrMd = require("./correction").correctionMarkdown({
     run, createdAt: nowIso(), enabled: true,

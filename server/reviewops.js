@@ -18,6 +18,7 @@ const path = require("path");
 const { outputPaths } = require("./scanner");
 const { buildStats, loadQuestionRows } = require("./pipeline");
 const { loadQuestionsFile, writeReviewFile } = require("./review");
+const { writeBrowseFile } = require("./browsemd");
 const { writeStatusFile } = require("./statusfile");
 const { nowIso } = require("./util");
 
@@ -54,6 +55,7 @@ function writeBackReviewState({ paths, run, rows }) {
   writeJsonl(paths.q, keptRows);
   fs.writeFileSync(paths.stats, JSON.stringify({ run, createdAt: nowIso(), stats: fullStats }, null, 2), "utf8");
   writeReviewFile(paths, { run, rows, stats: fullStats });
+  writeBrowseFile(paths, { run, rows, outDir: path.dirname(paths.qAll) });
 
   const oldMeta = readJson(paths.meta, {});
   const workflow = oldMeta.workflow && typeof oldMeta.workflow === "object"

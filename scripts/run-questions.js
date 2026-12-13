@@ -22,6 +22,7 @@ const fs = require("fs");
 const path = require("path");
 const { processQuestions } = require("../server/pipeline");
 const { sanitizeSettings } = require("../server/state");
+const { defaultQOutDir, defaultCrossQOutDir } = require("../server/outdirs");
 
 function parseArgs(argv) {
   const out = { docs: [], only: null };
@@ -84,7 +85,13 @@ async function main() {
     // 单教材也可以只跑 individual（groups 可选）
   }
   const apiKey = resolveDeepSeekKey();
-  const outDir = path.resolve(args.out);
+  // 统一目录约定：--out 缺省时推导——单教材 → <教材文件夹>/chunks-q-factual/；
+  // 跨教材 → <公共父目录>/cross book/chunks-q-factual/<A__B>/（见 server/outdirs.js）
+  const outDir = args.out
+    ? path.resolve(args.out)
+    : mode === "cross"
+      ? defaultCrossQOutDir(documents.map((d) => d.chunksPath))
+      : defaultQOutDir(args.chunks);
   const run = args.run || (mode === "single" ? path.basename(args.chunks).replace(/-chunks\.jsonl$/i, "").replace(/-processed$/i, "").replace(/\s+/g, "-") : "cross-run");
   const settings = sanitizeSettings({
     taskConfig: {

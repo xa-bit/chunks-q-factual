@@ -3,11 +3,13 @@
 // 目录扫描（chunks-q-factual 专用）：不按期刊/卷/PDF 文献库约定，而是对指定文件夹做
 // 次级递归扫描——凡某个文件夹下【同时】存在 <stem>-chunks.md 与 <stem>-chunks.jsonl
 // （上游 md-chunks 的成对产物，如 Middleburg2019_book_marineCarbonBGC-chunks.*），
-// 即把该 -chunks.jsonl 加入任务队列；该文件夹同时默认作为输出保存文件夹（-q 产物
-// 与 -q.jsonl 同名落在此处，不另建 <stem>-q/ 子目录）。
+// 即把该 -chunks.jsonl 加入任务队列；默认输出目录按统一目录约定推导
+// （见 server/outdirs.js：chunks 文件夹为 md-chunks-factual/ 时 → 同级教材文件夹下的
+// chunks-q-factual/；否则所在目录下的 chunks-q-factual/）。
 
 const fs = require("fs");
 const path = require("path");
+const { defaultQOutDir } = require("./outdirs");
 
 const CHUNKS_SUFFIX = "-chunks.jsonl"; // 上游 md-chunks 分块结果（输入）
 const CHUNKS_MD_SUFFIX = "-chunks.md"; // 上游 md-chunks 人读版（成对存在才认定有效）
@@ -15,6 +17,7 @@ const Q_SUFFIX = "-q.jsonl";
 const QMETA_SUFFIX = "-q-meta.json";
 const QREFS_SUFFIX = "-q-refs.json";
 const QREVIEW_SUFFIX = "-q-review.md";
+const QBROWSE_SUFFIX = "-q-browse.md"; // 浏览导出（镜像合并预览的单 chunk / 跨 chunk 两种视角）
 const QALL_SUFFIX = "-q-all.jsonl"; // 全部问题（含被剔除的，带 excluded 标记，供浏览）
 const QSTATS_SUFFIX = "-q-stats.json"; // 检查/自查/抽样统计表单
 const QKNOWLEDGE_SUFFIX = "-q-knowledge.jsonl"; // Stage 1 知识清单（逐块：overview + inventory + relations）
@@ -60,7 +63,7 @@ function scanRoot(root) {
       const mdName = stem + CHUNKS_MD_SUFFIX;
       if (!names.some((e) => e.isFile() && e.name === mdName)) continue; // 必须成对存在
       const inputPath = path.join(dir, j.name);
-      const outDir = path.join(dir, stem + "-q"); // 产物保存在 chunks 文件夹下的 <stem>-q/ 子文件夹
+      const outDir = defaultQOutDir(inputPath); // 统一目录约定：<教材文件夹>/chunks-q-factual/
       const qPath = path.join(outDir, stem + Q_SUFFIX);
       entries.push({
         dir,
@@ -87,13 +90,13 @@ function scanRoot(root) {
   return entries;
 }
 
-/** 文件模式：显式给出若干 -chunks.jsonl 路径；输出目录默认为各自所在文件夹下的 <stem>-q/ 子文件夹 */
+/** 文件模式：显式给出若干 -chunks.jsonl 路径；输出目录按统一目录约定推导（server/outdirs.js） */
 function scanFiles(files, outputDir) {
   const entries = [];
   for (const inputPath of files) {
     const stem = chunksStem(inputPath);
-    // 默认输出 = jsonl 所在文件夹下的 <stem>-q/ 子文件夹；显式给定 outputDir 时才覆盖
-    const outDir = outputDir ? outputDir : path.join(path.dirname(inputPath), stem + "-q");
+    // 默认输出 = 教材文件夹下的 chunks-q-factual/；显式给定 outputDir 时才覆盖
+    const outDir = outputDir ? outputDir : defaultQOutDir(inputPath);
     const qPath = path.join(outDir, stem + Q_SUFFIX);
     const badInput = !isUpstreamChunksFile(inputPath);
     const chunksMd = path.join(path.dirname(inputPath), stem + CHUNKS_MD_SUFFIX);
@@ -175,8 +178,9 @@ function resultLocationInfo(dir, stemHint) {
  * 发现同一 -chunks.jsonl 可能对应的多个结果位置：
  * - 显式 outDir（文件模式可把产物写到任意目录）；
  * - chunks 同目录（显式输出到该目录，最新一次常见于此）；
- * - chunks 同目录下 <stem>-q/（默认约定）；
- * - 上一级目录下 <stem>-q/（输出到文献库父级的旧布局）。
+ * - 教材文件夹下 chunks-q-factual/（统一目录约定，见 server/outdirs.js）；
+ * - chunks 同目录下 <stem>-q/（旧默认约定）；
+ * - 上一级目录下 <stem>-q/（输出到文献库父级的更旧布局）。
  * 只返回真实存在 chunks-q 产物的目录，并按 createdAt/mtime 从新到旧排序。
  */
 function discoverResultLocations(inputPath, explicitOutDir = "") {
@@ -189,6 +193,7 @@ function discoverResultLocations(inputPath, explicitOutDir = "") {
   };
   add(explicitOutDir);
   add(dir);
+  add(defaultQOutDir(inputPath));
   add(path.join(dir, stem + "-q"));
   add(path.join(path.dirname(dir), stem + "-q"));
   const out = [];
@@ -196,7 +201,7 @@ function discoverResultLocations(inputPath, explicitOutDir = "") {
     const info = resultLocationInfo(d, stem);
     if (info) out.push(info);
   }
-  const defaultDir = path.resolve(path.join(dir, stem + "-q"));
+  const defaultDir = path.resolve(defaultQOutDir(inputPath));
   for (const info of out) info.isDefault = info.outDir === defaultDir;
   out.sort((a, b) => {
     const at = Date.parse(a.createdAt || "") || a.mtimeMs || 0;
@@ -216,6 +221,7 @@ function outputPaths(outDir, stem) {
     meta: path.join(outDir, stem + QMETA_SUFFIX),
     refs: path.join(outDir, stem + QREFS_SUFFIX),
     review: path.join(outDir, stem + QREVIEW_SUFFIX),
+    browse: path.join(outDir, stem + QBROWSE_SUFFIX),
     qAll: path.join(outDir, stem + QALL_SUFFIX),
     stats: path.join(outDir, stem + QSTATS_SUFFIX),
     knowledge: path.join(outDir, stem + QKNOWLEDGE_SUFFIX),
@@ -237,6 +243,7 @@ module.exports = {
   QMETA_SUFFIX,
   QREFS_SUFFIX,
   QREVIEW_SUFFIX,
+  QBROWSE_SUFFIX,
   QALL_SUFFIX,
   QSTATS_SUFFIX,
   QKNOWLEDGE_SUFFIX,

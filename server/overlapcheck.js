@@ -13,6 +13,7 @@ const { buildStats } = require("./pipeline");
 const { summarizeRows } = require("./correction");
 const { outputPaths } = require("./scanner");
 const { loadQuestionsFile, writeReviewFile } = require("./review");
+const { writeBrowseFile } = require("./browsemd");
 const { writeStatusFile } = require("./statusfile");
 const { buildAuditData, writeAuditFiles } = require("./audit");
 const { nowIso } = require("./util");
@@ -353,6 +354,7 @@ async function runOverlapCheck({ scope = "global", onlyFlagged = false, inputPat
   writeJsonl(paths.q, keptRows);
   fs.writeFileSync(paths.stats, JSON.stringify({ stem, createdAt: nowIso(), stats: fullStats }, null, 2), "utf8");
   writeReviewFile(paths, { run, rows, stats: fullStats });
+  writeBrowseFile(paths, { run, rows, outDir: path.dirname(paths.qAll) });
 
   const targetPath = scope === "within" ? paths.withinCheck : paths.crossCheck;
   const report = reportMarkdown({ stem, createdAt: nowIso(), audit, scope });

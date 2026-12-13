@@ -7,6 +7,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { storePool } = require("./cachestore");
 const crypto = require("crypto");
 
 const { chatCompletion, newTokenStats, recordUsage, preflightModel } = require("./llm");
@@ -198,9 +199,15 @@ function planCacheKey(o) {
   return md5s([CACHE_VERSION, o.plan.generationType, o.plan.planId, o.packet && o.packet.contextHash ? o.packet.contextHash : "nc", o.promptMd5s[o.plan.generationType] || "", o.modelSig, PIPELINE_VERSION, o.run].join("|"));
 }
 function planCacheFile(dir, key) { return path.join(dir, `plan-${key}-${CACHE_VERSION}.json`); }
-function writePlanCache(f, d) { fs.writeFileSync(f, JSON.stringify(d), "utf8"); }
-function readPlanCache(f) {
-  try { const d = JSON.parse(fs.readFileSync(f, "utf8")); return d && d.status === "completed" && d.question ? d : null; } catch { return null; }
+// 计划缓存合并（统一目录约定）：<partsDir>/plans-cache.jsonl（不再产生 plan-<key>-<版本>.json 单文件；旧单文件只读回退）
+const planCacheStores = storePool();
+function planStore(dir) { return planCacheStores(dir, "plans-cache.jsonl", "planKey"); }
+function writePlanCache(dir, key, d) { planStore(dir).put({ planKey: key, ...d }); }
+function readPlanCache(dir, key) {
+  const rec = planStore(dir).get(key);
+  if (rec && rec.status === "completed" && rec.question) return rec;
+  // 旧版单文件只读回退
+  try { const f = JSON.parse(fs.readFileSync(planCacheFile(dir, key), "utf8")); return f && f.status === "completed" && f.question ? f : null; } catch { return null; }
 }
 
 // ---------------------------------------------------------------------------
@@ -413,10 +420,9 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
   for (const plan of readyPlans) {
     const packet = packets.get(plan.planId);
     const key = planCacheKey({ plan, packet, run, settings, model, modelSig, promptMd5s });
-    const file = planCacheFile(partsDir, key);
-    if (!force && fs.existsSync(file)) {
-      const hit = readPlanCache(file);
-      if (hit) { cached.set(plan.planId, { ...hit, key, file, packet, plan }); cacheHits++; }
+    if (!force) {
+      const hit = readPlanCache(partsDir, key);
+      if (hit) { cached.set(plan.planId, { ...hit, key, packet, plan }); cacheHits++; }
     }
   }
   const toGenerate = readyPlans.filter((p) => !cached.has(p.planId));
@@ -449,7 +455,7 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
     for (const pr of r.prompts) recordPrompt(pr);
     for (const it of r.items) {
       const key = planCacheKey({ plan: it.plan, packet: it.packet, run, settings, model, modelSig, promptMd5s });
-      writePlanCache(planCacheFile(partsDir, key), { planId: it.planId, generationType: "individual", question: it.question, tokens: it.tokens || null, status: "completed", completedAt: nowIso() });
+      writePlanCache(partsDir, key, { planId: it.planId, generationType: "individual", question: it.question, tokens: it.tokens || null, status: "completed", completedAt: nowIso() });
     }
   }
   if (basicPlans.length) {
@@ -461,7 +467,7 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
     for (const pr of r.prompts) recordPrompt(pr);
     for (const it of r.items) {
       const key = planCacheKey({ plan: it.plan, packet: it.packet, run, settings, model, modelSig, promptMd5s });
-      writePlanCache(planCacheFile(partsDir, key), { planId: it.planId, generationType: "individual_basic", question: it.question, tokens: it.tokens || null, status: "completed", completedAt: nowIso() });
+      writePlanCache(partsDir, key, { planId: it.planId, generationType: "individual_basic", question: it.question, tokens: it.tokens || null, status: "completed", completedAt: nowIso() });
     }
   }
   if (withinPlans.length) {
@@ -473,7 +479,7 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
     for (const pr of r.prompts) recordPrompt(pr);
     for (const it of r.items) {
       const key = planCacheKey({ plan: it.plan, packet: it.packet, run, settings, model, modelSig, promptMd5s });
-      writePlanCache(planCacheFile(partsDir, key), { planId: it.planId, generationType: "within_document_group", question: it.question, tokens: it.tokens || null, status: "completed", completedAt: nowIso() });
+      writePlanCache(partsDir, key, { planId: it.planId, generationType: "within_document_group", question: it.question, tokens: it.tokens || null, status: "completed", completedAt: nowIso() });
     }
   }
   if (crossPlans.length) {
@@ -485,7 +491,7 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
     for (const pr of r.prompts) recordPrompt(pr);
     for (const it of r.items) {
       const key = planCacheKey({ plan: it.plan, packet: it.packet, run, settings, model, modelSig, promptMd5s });
-      writePlanCache(planCacheFile(partsDir, key), { planId: it.planId, generationType: "cross_document_group", question: it.question, tokens: it.tokens || null, status: "completed", completedAt: nowIso() });
+      writePlanCache(partsDir, key, { planId: it.planId, generationType: "cross_document_group", question: it.question, tokens: it.tokens || null, status: "completed", completedAt: nowIso() });
     }
   }
   if (stop.stopped) throw new Error("已停止：计划缓存保留，重跑可续");

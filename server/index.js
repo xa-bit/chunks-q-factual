@@ -129,7 +129,7 @@ function flowDescription(settings) {
     "⑤ 问题生成（LLM，每 plan 失败只影响自身；计划缓存按输入/提示词/模型签名失效）",
     "⑥ 规则式格式自查（恒在，零 LLM，只读问题文本）→ 可选 LLM 格式自查 / Q 检查 / 重合度（默认关）",
     "⑦ 人工审阅：awaiting_manual_review → 浏览区逐问接受/拒绝/编辑 → 完成审阅（finalized）；重合度复核可手动运行",
-    `⑧ 产物（<run>-q* 命名）：-q.jsonl（q-a 契约，含 sourceContexts 多来源）/ -q-all / -q-plan（生成计划+失败记录）/ -q-stats / -q-review.md / -q-status.md / -q-audit.md / -q-audit.json / -q-meta.json`,
+    `⑧ 产物（<run>-q* 命名）：-q.jsonl（q-a 契约，含 sourceContexts 多来源）/ -q-all / -q-plan（生成计划+失败记录）/ -q-stats / -q-review.md / -q-browse.md（浏览导出：单 chunk 分组 + 跨 chunk 两视角，LaTeX 可渲染）/ -q-status.md / -q-audit.md / -q-audit.json / -q-meta.json`,
   ];
 }
 

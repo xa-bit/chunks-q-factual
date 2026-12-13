@@ -63,6 +63,11 @@ md-clean → md-chunks-factual（chunks/知识点/评估） → chunks-knowledge
 
 ## 产物（`<run>-q*` 统一命名，保存在运行时指定的输出目录）
 
+**统一目录约定**（`--out` / `outDir` 未指定时自动推导，见 `server/outdirs.js`）：
+
+- **单教材**：`<教材文件夹>/chunks-q-factual/`（输入 -chunks.jsonl 位于 `md-chunks-factual/` 或旧版 `<stem>-chunks/` 内时取同级教材文件夹）；
+- **跨教材**：`<公共父目录>/cross book/chunks-q-factual/<教材A__教材B>/`。
+
 | 文件 | 内容 |
 |---|---|
 | `<run>-q.jsonl` | **保留的**问题（q-a 契约：`question` + `chunkContent`；多教材时 chunkContent 为按教材标注的合并上下文），并带 `generationType` / `scope` / `groupId` / `knowledgeTargets` / `documentIds` / `chunkRefs` / **`sourceContexts[]`**（每个来源教材+chunk+章节+原文）/ `manualReview` / 检查字段 / tokens |
@@ -70,27 +75,31 @@ md-clean → md-chunks-factual（chunks/知识点/评估） → chunks-knowledge
 | `<run>-q-plan.jsonl` | 生成计划记录（状态 / 产出数 / 失败与缺失 / 上下文字符与截断） |
 | `<run>-q-stats.json` | 统计（输入教材/chunks/知识点/群、三类计划与产出、各剔除来源、逐文档贡献、manualReview、tokens、上下文失败） |
 | `<run>-q-review.md` | 按 generationType 分节的离线审阅文件（每问带完整来源上下文） |
+| `<run>-q-browse.md` | **浏览导出**（镜像 Web 浏览区合并预览）：Part 1 按 chunk 分组列出 chunk 内问题与知识点；Part 2 先列跨 chunk 问题，再列知识点与来源 chunks；原文/命题原样保留 LaTeX（`$...$`/`$$...$$`），预览可渲染公式 |
 | `<run>-q-status.md` / `<run>-q-audit.md` / `<run>-q-audit.json` / `<run>-q-meta.json` | 精简状态 / 审计报告（提示词快照+计划记录+逐问判定链）/ 结构化审计 / 元数据（输入 hash、prompt md5、workflow 状态） |
-| `<run>-q-parts/` | 计划缓存（临时；全部成功后自动清理） |
+| `<run>-q-parts/` | 计划缓存 `plans-cache.jsonl`（合并 JSONL，按计划缓存键索引；不再产生 `plan-<key>-<版本>.json` 单文件；旧单文件只读兼容；临时，全部成功后随目录自动清理） |
 
 **q-a 兼容**：`question` / `chunkContent` / `id` 字段不变；`sourceContexts` 为新增字段供多来源定位；旧产物兼容读取。
 
 ## CLI
 
 ```bash
-# 单教材（individual，可加 --groups 跑教材内群）
+# 单教材（individual，可加 --groups 跑教材内群）；--out 缺省 → <教材文件夹>/chunks-q-factual/
 node scripts/run-questions.js --mode single \
-  --chunks "<...>-processed-chunks.jsonl" --knowledge "<...>-processed-knowledge.jsonl" \
+  --chunks "<...>-chunks.jsonl" --knowledge "<...>-knowledge.jsonl" \
   [--groups groups.jsonl] [--relations relations.jsonl] \
-  --out <输出目录> --run <run名> [--only individual,within_document_group] [--force]
+  [--out <输出目录>] --run <run名> [--only individual,within_document_group] [--force]
 
-# 跨教材（上游跨教材群就绪后启用）
+# 跨教材（上游跨教材群就绪后启用）；--out 缺省 → cross book/chunks-q-factual/<A__B>/
 node scripts/run-questions.js --mode cross \
   --doc "<chunks>:<knowledge>" --doc "<chunks>:<knowledge>" \
-  --groups cross-groups.jsonl --out <输出目录> --run <run名>
+  --groups cross-groups.jsonl [--out <输出目录>] --run <run名>
 
-npm test                        # 离线自测（37 项：适配/校验/上下文包/生成归一化/审阅/产物契约）
+npm test                        # 离线自测
 node scripts/e2e-mock-llm.js    # 端到端（mock LLM）
+
+# individual 总览导出（仿 md-chunks 总览：分部 ≤15 块；每个知识点 💡 笔记后就地附基础问/单个问）
+node scripts/export-individual-overview.js <q输出目录> [--run <run名>] [--chunks <…-chunks.jsonl>] [--max-per-part N]
 ```
 
 模型：DeepSeek（key 读取 `DEEPSEEK_API_KEY` 或兄弟项目 md-q 已存配置）。

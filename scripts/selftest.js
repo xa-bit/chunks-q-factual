@@ -320,5 +320,33 @@ const p = outputPaths(path.join(tmp, "out"), "docA-processed-individual");
 check("产物路径统一 <run>-q* 命名", p.q.endsWith("docA-processed-individual-q.jsonl") && p.qAll.endsWith("docA-processed-individual-q-all.jsonl") && p.plan.endsWith("docA-processed-individual-q-plan.jsonl") && p.review.endsWith("docA-processed-individual-q-review.md") && p.meta.endsWith("docA-processed-individual-q-meta.json"), p);
 
 fs.rmSync(tmp, { recursive: true, force: true });
+// == individual 总览（overview 分部 + 知识点后附基础问/单个问） ==
+console.log("== individual 总览 ==");
+{
+  const ov = require("../server/overview-md");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cqf-ov-selftest-"));
+  fs.writeFileSync(path.join(dir, "docA-processed-chunks.jsonl"),
+    JSON.stringify({ index: 1, summary: "C1", charLen: 40, content: "Alpha body sentence.\n\nBeta plain tail.", documentTitle: "DocA" }) + "\n", "utf8");
+  fs.writeFileSync(path.join(dir, "docA-processed-knowledge.jsonl"),
+    JSON.stringify({ schemaVersion: 1, documentId: "docA-processed", chunkIndex: 1, chunkId: "chunk-001", sections: { chapterPath: ["Ch1"], chapter: "Ch1" }, extractionStatus: "success", knowledge: [
+      { id: "K1", proposition: "alpha point", knowledgeType: "fact", sourceEvidence: ["Alpha body sentence."] },
+      { id: "K2", proposition: "beta point", knowledgeType: "fact", sourceEvidence: [] },
+    ] }) + "\n", "utf8");
+  const qByKp = new Map([
+    ["1::K1", [
+      { type: "individual", question: "What does the alpha sentence claim?" },
+      { type: "individual_basic", question: "Define the alpha concept." },
+    ]],
+    ["1::K2", [{ type: "individual", question: "Ask about beta." }]],
+  ]);
+  const ovRes = ov.buildOverviewParts({ chunksPath: path.join(dir, "docA-processed-chunks.jsonl"), stem: "docA-processed", documentTitle: "DocA", saveDir: dir, qByKp, qRun: "docA-processed-individual" });
+  const text = ovRes.parts[0].markdown;
+  check("总览(individual)：头部含问题统计行", text.includes("individual 问题：单个问 2 条 + 基础问 1 条"));
+  check("总览(individual)：知识点笔记后就地附 📕 单个问与 📗 基础问", text.includes(">   - 📕 单个问：What does the alpha sentence claim?") && text.includes(">   - 📗 基础问：Define the alpha concept."));
+  check("总览(individual)：无证据块末知识点同样附问题", text.includes("Ask about beta."));
+  const ovOut = ov.writeOverviewMd({ chunksPath: path.join(dir, "docA-processed-chunks.jsonl"), stem: "docA-processed-individual", documentTitle: "DocA", saveDir: dir, qByKp, qRun: "docA-processed-individual", log: () => {} });
+  check("总览(individual)：writeOverviewMd 落盘 <run>-overview1.md", ovOut && fs.existsSync(ovOut.outPaths[0]) && ovOut.outPaths[0].endsWith("docA-processed-individual-overview1.md"));
+}
+
 console.log(`\n结果: ${passed} 通过, ${failed} 失败`);
 process.exit(failed ? 1 : 0);

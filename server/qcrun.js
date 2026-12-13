@@ -20,6 +20,7 @@ const { batchesOf } = require("./qutil");
 const { buildStats, loadQuestionRows, runFormatCheck } = require("./pipeline");
 const { outputPaths } = require("./scanner");
 const { loadQuestionsFile, writeReviewFile } = require("./review");
+const { writeBrowseFile } = require("./browsemd");
 const { writeStatusFile } = require("./statusfile");
 const { nowIso } = require("./util");
 
@@ -77,6 +78,7 @@ function writeBack({ outDir, run, rows, tokens, qcRecord }) {
   writeJsonl(paths.q, keptRows);
   fs.writeFileSync(paths.stats, JSON.stringify({ run, createdAt: nowIso(), stats: fullStats }, null, 2), "utf8");
   writeReviewFile(paths, { run, rows, stats: fullStats });
+  writeBrowseFile(paths, { run, rows, outDir: path.dirname(paths.qAll) });
   const meta = readJson(paths.meta, {});
   meta.qcRuns = meta.qcRuns || [];
   meta.qcRuns.push({ ...qcRecord, counts: { total: rows.length, kept: keptRows.length, excluded: rows.length - keptRows.length } });
