@@ -8,6 +8,8 @@
 const fs = require("fs");
 const path = require("path");
 const { storePool } = require("./cachestore");
+const basicDedup = require("./basic-dedup");
+const qcoverage = require("./qcoverage");
 const crypto = require("crypto");
 
 const { chatCompletion, newTokenStats, recordUsage, preflightModel } = require("./llm");
@@ -104,6 +106,8 @@ function toQuestionRow(q, i, run) {
   return {
     id: `${run}-q${i + 1}`,
     question: q.question,
+    aspect: q.aspect || null,
+    mathTargetId: q.mathTargetId || null,
     label: "",
     gaPair: alias,
     perspective: alias,
@@ -167,6 +171,59 @@ function buildGenerationPlans(inputSet, settings) {
       };
       plans.push(bPlan);
       packets.set(bPlan.planId, packet);
+    }
+  }
+  // 数学知识目标 → 多学习目标规划（aspect；确定性派生：源文本支撑什么方面才规划什么问题）
+  const ASPECT_DIRECTIVES = {
+    mathematical_expression: "Ask the learner to state or write the mathematical expression/formula itself and what relationship it asserts. The expected answer must contain the actual equation or its precise verbal equivalent, not only a conceptual description.",
+    term_meaning: "Ask about the physical meaning of individual terms or symbols in the equation.",
+    derivation: "Ask how this equation or result is derived — the key logical or mathematical steps leading to it.",
+    assumptions: "Ask which assumptions or approximations the derivation or the relationship relies on.",
+    applicability: "Ask under which conditions the relationship or model applies, and where it fails or must not be used.",
+    variable_effects: "Ask how the variables quantitatively influence the predicted result (direction and scaling of the dependence).",
+    limiting_case: "Ask about the simplified form or limiting case of the relationship and what it implies physically.",
+  };
+  const ASPECTS_BY_TYPE = {
+    governing_equation: ["mathematical_expression", "term_meaning", "applicability"],
+    quantitative_relationship: ["mathematical_expression", "variable_effects"],
+    derivation: ["derivation"],
+    assumption_set: ["assumptions"],
+    applicability: ["applicability"],
+    limiting_case: ["limiting_case"],
+    empirical_relation: ["mathematical_expression", "applicability"],
+    scaling_relation: ["mathematical_expression", "variable_effects"],
+    other_mathematical: ["mathematical_expression"],
+  };
+  const mathPlanNode = (mt) => {
+    // 关联知识点优先（可追溯）；无关联时回退该块首个知识点
+    for (const rid of mt.linkedPoints || []) {
+      const nid = `${mt.documentId}::${mt.chunkId}::${rid}`;
+      if (inputSet.nodes.has(nid)) return nid;
+    }
+    const first = (inputSet.nodesByChunk.get(mt.chunkId) || [])[0];
+    return first ? first.nodeId : null;
+  };
+  for (const [, mt] of inputSet.mathTargets || new Map()) {
+    const anchorNodeId = mathPlanNode(mt);
+    if (!anchorNodeId) continue; // 该块没有任何知识点可锚定（罕见）：跳过，审计仍可见
+    const anchor = inputSet.nodes.get(anchorNodeId);
+    let aspects = [...(ASPECTS_BY_TYPE[mt.type] || ASPECTS_BY_TYPE.other_mathematical)];
+    if (!mt.derivationSteps.length) aspects = aspects.filter((a) => a !== "derivation");
+    if (!mt.assumptions.length) aspects = aspects.filter((a) => a !== "assumptions");
+    if (!mt.equations.length) aspects = aspects.filter((a) => a !== "term_meaning");
+    if (!mt.variables.length || mt.variables.length < 2) aspects = aspects.filter((a) => a !== "variable_effects");
+    if (!mt.applicability) aspects = aspects.filter((a) => a !== "applicability");
+    aspects = [...new Set(aspects)].slice(0, 4);
+    for (const aspect of aspects) {
+      const plan = {
+        planId: `mt::${mt.nodeId}#${aspect}`, generationType: "individual", scope: "single_document",
+        groupId: null, documentIds: [mt.documentId], nodeIds: [anchorNodeId],
+        disposition: (anchor.individualAssessment && anchor.individualAssessment.disposition) || "conditional",
+        aspect, mathTargetId: mt.nodeId,
+        focusDirective: `${ASPECT_DIRECTIVES[aspect]} Mathematical target [${mt.rawId} · ${mt.type}]: ${mt.statement}${(mt.equations || []).length ? " Equations: " + mt.equations.join(" ; ") : ""}${(mt.assumptions || []).length ? " Assumptions: " + mt.assumptions.join(" ; ") : ""}${(mt.derivationSteps || []).length ? " Derivation steps: " + mt.derivationSteps.join(" -> ") : ""}${mt.applicability ? " Applicability: " + mt.applicability : ""}`,
+      };
+      plans.push(plan);
+      packets.set(plan.planId, packets.get(`ind::${anchorNodeId}`) || buildIndividualContextPacket({ plan, node: anchor, indexes: inputSet.indexes, options: ctxOpt }));
     }
   }
   for (const g of inputSet.groups) {
@@ -422,7 +479,7 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
     const key = planCacheKey({ plan, packet, run, settings, model, modelSig, promptMd5s });
     if (!force) {
       const hit = readPlanCache(partsDir, key);
-      if (hit) { cached.set(plan.planId, { ...hit, key, packet, plan }); cacheHits++; }
+      if (hit) { cached.set(plan.planId, { ...hit, key, packet, plan, aspect: plan.aspect || null, mathTargetId: plan.mathTargetId || null }); cacheHits++; }
     }
   }
   const toGenerate = readyPlans.filter((p) => !cached.has(p.planId));
@@ -455,7 +512,7 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
     for (const pr of r.prompts) recordPrompt(pr);
     for (const it of r.items) {
       const key = planCacheKey({ plan: it.plan, packet: it.packet, run, settings, model, modelSig, promptMd5s });
-      writePlanCache(partsDir, key, { planId: it.planId, generationType: "individual", question: it.question, tokens: it.tokens || null, status: "completed", completedAt: nowIso() });
+      writePlanCache(partsDir, key, { planId: it.planId, generationType: "individual", question: it.question, tokens: it.tokens || null, status: "completed", completedAt: nowIso(), aspect: it.plan.aspect || null, mathTargetId: it.plan.mathTargetId || null });
     }
   }
   if (basicPlans.length) {
@@ -516,6 +573,7 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
       question: it.question, generationType: plan.generationType, scope: plan.scope,
       groupId: plan.groupId, groupTitle: plan.groupTitle || "", planId: plan.planId,
       knowledgeTargets: plan.nodeIds, documentIds: packet.documentIds, track,
+      aspect: plan.aspect || null, mathTargetId: plan.mathTargetId || null,
       chunkContent: buildChunkContent(packet), packet,
       evidence: ev ? { quote: ev, auto: true } : null, tokens: it.tokens || null,
     }, i, run);
@@ -536,6 +594,38 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
   const keptRows = rows.filter((r) => !r.excluded);
   log(`检查汇总：保留 ${keptRows.length}，剔除 ${rows.length - keptRows.length}`);
 
+  // 9.5 基础问两级 LLM 去重（保守；走 exclusion 机制：保留在 -q-all 供人工恢复，原因可追溯）
+  const dedupCfg = (settings.taskConfig && settings.taskConfig.basicDedup) || {};
+  const dedupModelKey = dedupCfg.modelKey || "primary";
+  const dedupModel = (settings.models && settings.models[dedupModelKey] && settings.models[dedupModelKey].endpoint) ? settings.models[dedupModelKey] : model;
+  let dedupInfo = [];
+  const basicRows = rows.filter((r) => r.generationType === "individual_basic");
+  if (dedupCfg.enabled !== false && basicRows.length) {
+    if (dedupCfg.withinChunk !== false) {
+      const byChunk = new Map();
+      for (const r of basicRows) {
+        const ref = (r.chunkRefs && r.chunkRefs[0]) || {};
+        const ck = `${ref.documentId}::${ref.chunkId}`;
+        if (!byChunk.has(ck)) byChunk.set(ck, []);
+        byChunk.get(ck).push(r);
+      }
+      log(`基础问块内去重：${byChunk.size} 块 / ${basicRows.length} 问`);
+      const resA = await basicDedup.dedupWithinChunk({ rowsByChunk: byChunk, model: dedupModel, settings, tokens, log, stop, signal });
+      dedupInfo.push(...resA.droppedInfo);
+    }
+    if (dedupCfg.wholeBook !== false && !stop.stopped) {
+      const keptCount = basicRows.filter((r) => !r.excluded).length;
+      log(`基础问整本去重：${keptCount} 问`);
+      const resB = await basicDedup.dedupWholeBook({ rows: basicRows, model: dedupModel, settings, tokens, log, stop, signal });
+      dedupInfo.push(...resB.droppedInfo);
+    }
+    const droppedTotal = basicRows.filter((r) => r.excluded).length;
+    if (droppedTotal) log(`基础问去重完成：剔除 ${droppedTotal}/${basicRows.length}（原因随行保留于 -q-all）`);
+  }
+
+  // 9.9 去重后重算保留集（人工审阅与落盘均以去重后状态为准）
+  const keptRowsAfterDedup = rows.filter((r) => !r.excluded);
+
   // 10. 人工审阅状态保留
   const existing = loadQuestionsFile(paths.qAll);
   if (existing.length) {
@@ -555,6 +645,7 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
     if (r.manualReview === "rejected") { r.excluded = true; r.excludedBy = "manual"; r.exclusionReason = "人工审阅拒绝"; }
     else if (r.manualReview === "accepted" || r.manualReview === "edited") { r.excluded = false; r.excludedBy = null; r.exclusionReason = null; }
   }
+  const keptRowsFinal = rows.filter((r) => !r.excluded);
 
   // 11. 统计 + 落盘
   const fullStats = buildStats({ rows, plans: executable, packets, inputSet, contextFailures });
@@ -562,13 +653,13 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
   const writeJsonl = (file, list) => fs.writeFileSync(file, list.map((r) => JSON.stringify(r)).join("\n") + (list.length ? "\n" : ""), "utf8");
   writeStatusFile(paths.status, rows);
   writeJsonl(paths.qAll, rows);
-  writeJsonl(paths.q, keptRows);
+  writeJsonl(paths.q, keptRowsFinal);
   writeJsonl(paths.plan, planRecords);
 
   // 两个精简审阅文件
   const runBase = path.join(outDir, run);
-  fs.writeFileSync(runBase + "-q-questions-only.md", questionsOnlyMarkdown(run, keptRows), "utf8");
-  fs.writeFileSync(runBase + "-q-with-knowledge.md", questionsWithKnowledgeMarkdown(run, keptRows, buildKnowledgeTraceData(inputSet)), "utf8");
+  fs.writeFileSync(runBase + "-q-questions-only.md", questionsOnlyMarkdown(run, keptRowsFinal), "utf8");
+  fs.writeFileSync(runBase + "-q-with-knowledge.md", questionsWithKnowledgeMarkdown(run, keptRowsFinal, buildKnowledgeTraceData(inputSet)), "utf8");
   log(`已写出审阅精简版：${run}-q-questions-only.md · ${run}-q-with-knowledge.md`);
 
   // refs 转发
@@ -604,12 +695,21 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
     run, mode, input: { documents, groupsPath: groupsPath || null, relationsPath: relationsPath || null, inputFilesHash: md5s(JSON.stringify([documents, groupsPath, relationsPath])) },
     createdAt: nowIso(), durationSec, models: { generation: model.modelName, judge: judgeModel && judgeModel.modelName },
     promptMd5: promptMd5s, quota: null,
-    counts: { questions: rows.length, kept: keptRows.length, excluded: rows.length - keptRows.length },
+    counts: { questions: rows.length, kept: keptRowsFinal.length, excluded: rows.length - keptRowsFinal.length },
     workflow,
     files: { questions: path.basename(paths.q), questionsAll: path.basename(paths.qAll), plan: path.basename(paths.plan), stats: path.basename(paths.stats), review: path.basename(paths.review), browse: path.basename(paths.browse), audit: path.basename(paths.audit), auditJson: path.basename(paths.auditJson), status: path.basename(paths.status) },
   }, null, 2), "utf8");
 
-  log(`已写出：${path.basename(paths.q)}（保留 ${keptRows.length}/${rows.length} 问）等 → ${outDir}`);
+  // 源-问题覆盖审计（确定性）：识别遗漏（数学目标无问、公式无代表），不自动补问
+  try {
+    const cov = qcoverage.writeCoverageReport(outDir, run, inputSet, rows);
+    log(`覆盖审计已写出：${path.basename(cov.file)}（数学目标无问 ${cov.stats.mathTargetsNoQuestion} · 公式未覆盖 ${cov.stats.formulasDetected - cov.stats.formulasCovered}）`);
+  } catch (e) {
+    log(`覆盖审计失败（不影响产物）：${e.message}`);
+  }
+  fullStats.basicDedup = { dropped: basicRows.filter((r) => r.excluded).length, total: basicRows.length, groups: dedupInfo.length };
+  fullStats.mathQuestions = { total: rows.filter((r) => r.aspect).length, byAspect: rows.filter((r) => r.aspect).reduce((acc, r) => { acc[r.aspect] = (acc[r.aspect] || 0) + 1; return acc; }, {}) };
+  log(`已写出：${path.basename(paths.q)}（保留 ${keptRowsFinal.length}/${rows.length} 问）等 → ${outDir}`);
   log(`工作流状态：awaiting_manual_review`);
   try { fs.rmSync(partsDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
 

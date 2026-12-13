@@ -68,6 +68,40 @@ function normalizePoint(row, rawPoint, seq, { documentId, chunkRecord }) {
   };
 }
 
+/** 数学知识目标归一化（上游 mathTargets/math_targets；逐字字段直接沿用——上游已做逐字校验） */
+const MATH_TARGET_ARRAY_ALIASES = ["mathTargets", "math_targets", "math_targets"];
+function normalizeMathTarget(rawTarget, seq, { documentId, chunkRecord }) {
+  if (!rawTarget || typeof rawTarget !== "object") return null;
+  const rawId = asString(pick(rawTarget, ["id", "targetId", "target_id"])) || `M${seq}`;
+  const nodeId = `${documentId}::${chunkRecord.chunkId}::${rawId}`;
+  const statement = asString(pick(rawTarget, ["statement", "description", "proposition", "text"]));
+  const equations = (Array.isArray(rawTarget.equations) ? rawTarget.equations : [])
+    .map((x) => asString(x)).filter(Boolean);
+  const sourceEvidence = normalizeEvidenceList(pickList(rawTarget, ["sourceEvidence", "source_evidence", "evidence"]));
+  if (!statement || (!equations.length && !sourceEvidence.length)) return null;
+  return {
+    nodeId,
+    rawId,
+    documentId,
+    documentTitle: chunkRecord.documentTitle || "",
+    chunkId: chunkRecord.chunkId,
+    chunkIndex: chunkRecord.chunkIndex,
+    chapterPath: chunkRecord.chapterPath || [],
+    type: asString(pick(rawTarget, ["type", "mathType", "math_type"])) || "other_mathematical",
+    statement,
+    equations,
+    variables: (Array.isArray(rawTarget.variables) ? rawTarget.variables : [])
+      .map((v) => (v && typeof v === "object" ? { symbol: asString(pick(v, ["symbol", "name"])), meaning: asString(pick(v, ["meaning", "description", "definition"])) } : null))
+      .filter((v) => v && v.symbol),
+    assumptions: (Array.isArray(rawTarget.assumptions) ? rawTarget.assumptions : []).map((x) => asString(x)).filter(Boolean),
+    derivationSteps: (Array.isArray(rawTarget.derivationSteps) ? rawTarget.derivationSteps : (Array.isArray(rawTarget.derivation_steps) ? rawTarget.derivation_steps : [])).map((x) => asString(x)).filter(Boolean),
+    applicability: asString(pick(rawTarget, ["applicability", "validity", "conditions"])),
+    linkedPoints: (Array.isArray(rawTarget.linkedPoints) ? rawTarget.linkedPoints : (Array.isArray(rawTarget.linked_points) ? rawTarget.linked_points : [])).map((x) => asString(x)).filter(Boolean),
+    sourceEvidence,
+    raw: rawTarget,
+  };
+}
+
 /** 行级/点级关系的归一化（生成上下文用；本项目不再自行发现关系） */
 function normalizeRelation(rawRel, { documentId, chunkRecord }) {
   if (!rawRel || typeof rawRel !== "object") return null;
@@ -97,8 +131,10 @@ function loadKnowledge(file, { documentId, documentTitle = "", chunks = [] } = {
   const chunkById = new Map(chunks.map((c) => [c.chunkId, c]));
   const nodes = new Map();
   const nodesByChunk = new Map();
+  const mathTargets = new Map();
+  const mathTargetsByChunk = new Map();
   const relations = [];
-  const stats = { rows: rawRows.length, points: 0, relations: 0, unknownChunkRefs: [] };
+  const stats = { rows: rawRows.length, points: 0, relations: 0, mathTargets: 0, unknownChunkRefs: [] };
 
   rawRows.forEach((row, i) => {
     if (!row || typeof row !== "object") throw new Error(`knowledge 第 ${i + 1} 行不是对象: ${file}`);
@@ -134,6 +170,21 @@ function loadKnowledge(file, { documentId, documentTitle = "", chunks = [] } = {
         }
       }
     });
+    // 行级数学知识目标（md-chunks-factual v5 起随行携带；旧上游无此字段 → 空）
+    const rawMathTargets = pickList(row, MATH_TARGET_ARRAY_ALIASES);
+    rawMathTargets.forEach((rawTarget, mi) => {
+      const mt = normalizeMathTarget(rawTarget, mi + 1, {
+        documentId: rowDocId,
+        chunkRecord: chunkRecord || { chunkId: `unresolved-row-${i + 1}`, chunkIndex: Number(rowChunkIndex) || i + 1, documentTitle, chapterPath: [] },
+      });
+      if (!mt) return;
+      if (mathTargets.has(mt.nodeId)) throw new Error(`mathTarget nodeId 重复: ${mt.nodeId}（${file}）`);
+      mathTargets.set(mt.nodeId, mt);
+      stats.mathTargets = (stats.mathTargets || 0) + 1;
+      const ck = mt.chunkId;
+      if (!mathTargetsByChunk.has(ck)) mathTargetsByChunk.set(ck, []);
+      mathTargetsByChunk.get(ck).push(mt);
+    });
     // 行级关系数组（有些上游把关系放在 chunk 行而不是点内）
     for (const rawRel of pickList(row, RELATION_ARRAY_ALIASES)) {
       const rel = normalizeRelation(rawRel, { documentId: rowDocId, chunkRecord: chunkRecord || { chunkId: `unresolved-row-${i + 1}`, chunkIndex: Number(rowChunkIndex) || i + 1 } });
@@ -144,7 +195,7 @@ function loadKnowledge(file, { documentId, documentTitle = "", chunks = [] } = {
     }
   });
 
-  return { nodes, nodesByChunk, relations, rawRows, stats };
+  return { nodes, nodesByChunk, mathTargets, mathTargetsByChunk, relations, rawRows, stats };
 }
 
-module.exports = { loadKnowledge, POINT_ARRAY_ALIASES, RELATION_ARRAY_ALIASES };
+module.exports = { loadKnowledge, normalizeMathTarget, POINT_ARRAY_ALIASES, RELATION_ARRAY_ALIASES, MATH_TARGET_ARRAY_ALIASES };

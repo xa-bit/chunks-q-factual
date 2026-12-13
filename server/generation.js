@@ -212,9 +212,16 @@ async function runIndividualAssessment({ inputSet, model, settings, tokens, log 
  */
 async function runIndividualGeneration({ plans, packets, model, settings, tokens, log = () => {}, stop = { stopped: false }, signal, onPrompt = () => {}, basic = false }) {
   const TEMPLATE = basic ? INDIVIDUAL_BASIC_GENERATION_PROMPT_EN : INDIVIDUAL_GENERATION_PROMPT_EN;
-  const planPromptLine = (plan, pk) => basic
-    ? { plan_id: plan.planId, node_id: plan.nodeIds[0], concept: plan.basicConcept || "", proposition: pk.members[0].proposition }
-    : { plan_id: plan.planId, node_id: plan.nodeIds[0], disposition: plan.disposition || "eligible", proposition: pk.members[0].proposition };
+  const planPromptLine = (plan, pk) => {
+    if (basic) return { plan_id: plan.planId, node_id: plan.nodeIds[0], concept: plan.basicConcept || "", proposition: pk.members[0].proposition };
+    const line = { plan_id: plan.planId, node_id: plan.nodeIds[0], disposition: plan.disposition || "eligible", proposition: pk.members[0].proposition };
+    // 数学目标多学习目标规划（aspect）：focus 为该问的定向指令（源文本支撑的确定性派生）
+    if (plan.aspect) {
+      line.aspect = plan.aspect;
+      line.focus = plan.focusDirective || "";
+    }
+    return line;
+  };
   const byChunk = new Map();
   for (const plan of plans) {
     const packet = packets.get(plan.planId);
@@ -360,6 +367,7 @@ async function runGroupGeneration({ plans, packets, model, generationType, token
 module.exports = {
   md5,
   modelSignature,
+  callJson,
   assignQuestionShares,
   normalizeGenerated,
   runIndividualAssessment,

@@ -42,6 +42,13 @@ const DEFAULT_SETTINGS = {
       includeFullEvidence: true,
     },
     questionsPerGroup: 1, // 每个知识群生成问题数（默认 1；不为凑数重复生成近似问题）
+    basicDedup: {
+      enabled: true, // 基础问两级 LLM 去重（保守：只剔除同概念同答案的重复，保留概念多样性）
+      modelKey: "primary",
+      withinChunk: true, // Level A：块内去重
+      wholeBook: true, // Level B：整本（本次运行范围）去重
+      batchSize: 40,
+    },
   },
   models: {
     primary: {

@@ -58,6 +58,8 @@ function loadInputSet({ mode, documents = [], groupsPath = "", relationsPath = "
   const allChunks = [];
   const nodes = new Map();
   const nodesByChunk = new Map();
+  const mathTargets = new Map();
+  const mathTargetsByChunk = new Map();
   const relations = [];
   const relationDuplicates = new Set();
 
@@ -89,6 +91,14 @@ function loadInputSet({ mode, documents = [], groupsPath = "", relationsPath = "
     for (const [k, v] of kn.nodesByChunk) {
       if (!nodesByChunk.has(k)) nodesByChunk.set(k, []);
       nodesByChunk.get(k).push(...v);
+    }
+    for (const [k, v] of kn.mathTargets) {
+      if (mathTargets.has(k)) throw new Error(`跨文件 mathTarget ID 冲突: ${k}`);
+      mathTargets.set(k, v);
+    }
+    for (const [k, v] of kn.mathTargetsByChunk) {
+      if (!mathTargetsByChunk.has(k)) mathTargetsByChunk.set(k, []);
+      mathTargetsByChunk.get(k).push(...v);
     }
     for (const r of kn.relations) {
       const key = r.relationId || `${r.source}->${r.target}`;
@@ -172,6 +182,8 @@ function loadInputSet({ mode, documents = [], groupsPath = "", relationsPath = "
     mode,
     documents: docRecords,
     chunks: allChunks,
+    mathTargets,
+    mathTargetsByChunk,
     nodes,
     nodesByChunk,
     relations,

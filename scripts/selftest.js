@@ -348,5 +348,36 @@ console.log("== individual 总览 ==");
   check("总览(individual)：writeOverviewMd 落盘 <run>-overview1.md", ovOut && fs.existsSync(ovOut.outPaths[0]) && ovOut.outPaths[0].endsWith("docA-processed-individual-overview1.md"));
 }
 
+// == 数学目标规划 / 基础问去重 / 覆盖审计 ==
+console.log("== 数学目标 · 去重 · 覆盖 ==");
+{
+  const { buildGenerationPlans } = require("../server/pipeline");
+  const dedup = require("../server/basic-dedup");
+  const qcov = require("../server/qcoverage");
+  const node = { nodeId: "doc::chunk-001::K1", documentId: "doc", documentTitle: "D", chunkId: "chunk-001", chunkIndex: 1, chapterPath: ["C1"], proposition: "waves balance", knowledgeType: "mechanism", individualAssessment: { disposition: "eligible" }, sourceEvidence: [] };
+  const mt = { nodeId: "doc::chunk-001::M1", rawId: "M1", documentId: "doc", documentTitle: "D", chunkId: "chunk-001", chunkIndex: 1, chapterPath: ["C1"], type: "governing_equation", statement: "Ekman balance", equations: ["$$u=fv$$"], variables: [{ symbol: "u", meaning: "vel" }, { symbol: "v", meaning: "vel2" }], assumptions: ["steady flow"], derivationSteps: [], applicability: "deep water", linkedPoints: ["K1"], sourceEvidence: ["$$u=fv$$"] };
+  const inputSet = {
+    chunks: [{ documentId: "doc", chunkId: "chunk-001", chunkIndex: 1, chapterPath: ["C1"], content: "Body text with $$u=fv$$ inside.", premise: null }],
+    nodes: new Map([[node.nodeId, node]]),
+    nodesByChunk: new Map([["chunk-001", [node]]]),
+    mathTargets: new Map([[mt.nodeId, mt]]),
+    mathTargetsByChunk: new Map([["chunk-001", [mt]]]),
+    groups: [],
+    indexes: { chunkByKey: new Map([["doc::chunk-001", { documentId: "doc", chunkId: "chunk-001", chunkIndex: 1, chapterPath: ["C1"], content: "Body text with $$u=fv$$ inside.", premise: null }]]) },
+  };
+  const { plans } = buildGenerationPlans(inputSet, {});
+  const mathPlans = plans.filter((p) => p.aspect);
+  check("数学规划：governing_equation→expression+term_meaning+applicability（假设/适用/变量齐备）", mathPlans.length === 3 && mathPlans.some((p) => p.aspect === "mathematical_expression" && p.planId === "mt::doc::chunk-001::M1#mathematical_expression") && mathPlans.every((p) => p.mathTargetId === mt.nodeId && p.focusDirective.includes("Ekman balance")));
+  const mtNoDeriv = { ...mt, type: "derivation", derivationSteps: [], assumptions: [], applicability: "" };
+  const inputSet2 = { ...inputSet, mathTargets: new Map([[mtNoDeriv.nodeId, mtNoDeriv]]), mathTargetsByChunk: new Map([["chunk-001", [mtNoDeriv]]]) };
+  const plans2 = buildGenerationPlans(inputSet2, {}).plans.filter((p) => p.aspect);
+  check("数学规划：源不支撑的 aspect 不派生（无推导步→不规划 derivation）", plans2.length === 0);
+  check("去重解析：groups JSON → keep/drop/reason", (() => { const g = dedup.parseGroups('{"groups":[{"keep":"q1","drop":["q2","q3"],"reason":"same"}]}'); return g.length === 1 && g[0].keep === "q1" && g[0].drop.length === 2; })());
+  const cov = qcov.buildCoverageReport(inputSet, [{ chunkRefs: [{ documentId: "doc", chunkId: "chunk-001" }], excluded: false, aspect: "mathematical_expression", mathTargetId: mt.nodeId }]);
+  check("覆盖审计：全部公式覆盖且数学目标有问 → 无遗漏 chunks", cov.stats.chunks === 1 && cov.stats.omissionChunks === 0 && cov.stats.formulasDetected === 1 && cov.stats.mathTargetsNoQuestion === 0);
+  const cov2 = qcov.buildCoverageReport(inputSet, [{ chunkRefs: [{ documentId: "doc", chunkId: "chunk-001" }], excluded: false }]);
+  check("覆盖审计：数学目标无问 → 识别遗漏", cov2.stats.mathTargetsNoQuestion === 1 && cov2.stats.omissionChunks === 1 && cov2.markdown.includes("没有任何问题"));
+}
+
 console.log(`\n结果: ${passed} 通过, ${failed} 失败`);
 process.exit(failed ? 1 : 0);
