@@ -24,13 +24,18 @@ Do NOT merge questions merely because they mention the same scientific term. Kee
 
 For each duplicate group, choose the ONE best version to keep: clearest scientific wording, strongest source grounding (prefer questions tied to a knowledge point over generic word-level ones). Drop the others.
 
+Additionally, mark LOW-VALUE questions: those that merely ask about an ordinary, non-scientific word or a trivially generic phrase that does not represent a meaningful standalone scientific concept in this textbook (examples: "What is wind?", "What is the sea surface?", "What is a coast?"). Do NOT mark a question low-value merely because it is simple — questions about genuine scientific concepts (Coriolis force, eddy viscosity, Ekman transport, thermocline, wind stress, Richardson number, Sverdrup, wind-stress curl...) are valuable regardless of difficulty.
+
 Return valid JSON only, without Markdown fences:
 {
   "groups": [
     { "keep": "question id to keep", "drop": ["id1", "id2"], "reason": "same concept and expected answer as the kept question; wording variant" }
+  ],
+  "low_value": [
+    { "id": "question id", "reason": "ordinary non-scientific word; not a meaningful standalone concept for this textbook" }
   ]
 }
-Return {"groups": []} when nothing is a true duplicate.`;
+Return {"groups": [], "low_value": []} when nothing qualifies.`;
 
 const WHOLE_BOOK_PROMPT_EN = `You are a conservative duplicate detector for basic (definition-style) exam questions across a whole textbook.
 
@@ -54,14 +59,17 @@ Return {"groups": []} when nothing is a true duplicate.`;
 
 function parseGroups(out) {
   const parsed = extractJson(out);
-  const groups = Array.isArray(parsed && parsed.groups) ? parsed.groups : [];
-  return groups
+  const groups = (Array.isArray(parsed && parsed.groups) ? parsed.groups : [])
     .map((g) => ({
       keep: String((g && g.keep) || "").trim(),
       drop: (Array.isArray(g && g.drop) ? g.drop : []).map((x) => String(x || "").trim()).filter(Boolean),
       reason: String((g && g.reason) || "same concept and expected answer as the kept question"),
     }))
     .filter((g) => g.keep && g.drop.length);
+  const lowValue = (Array.isArray(parsed && parsed.low_value) ? parsed.low_value : [])
+    .map((v) => ({ id: String((v && v.id) || "").trim(), reason: String((v && v.reason) || "ordinary non-scientific word") }))
+    .filter((v) => v.id);
+  return { groups, lowValue };
 }
 
 /** Level A：块内去重。rows = 本次运行的基础问行（含 id/question/basicConcept/nodeId/chunkIndex）；就地打 exclusion 标记 */
@@ -74,10 +82,11 @@ async function dedupWithinChunk({ rowsByChunk, model, settings, tokens, log = ()
     if (kept.length < 2) continue;
     try {
       const list = kept.map((r, i) => ({ n: i + 1, id: r.id, concept: r.basicConcept || "", question: r.question }));
-      const out = await chatCompletion({ ...model, maxTokens: Math.min(8192, 600 + kept.length * 120) }, WITHIN_CHUNK_PROMPT_EN + "\n\nQuestions:\n" + list.map((x) => `${x.n}. [id:${x.id}] (concept: ${x.concept}) ${x.question}`).join("\n"), { timeoutMs: 300000, retries: 1, signal, tokens, stage: "基础问块内去重" });
-      const groups = parseGroups(out);
+      const out = await chatCompletion({ ...model, maxTokens: Math.min(8192, 600 + kept.length * 140) }, WITHIN_CHUNK_PROMPT_EN + "\n\nQuestions:\n" + list.map((x) => `${x.n}. [id:${x.id}] (concept: ${x.concept}) ${x.question}`).join("\n"), { timeoutMs: 300000, retries: 1, signal, tokens, stage: "基础问块内去重" });
+      const { groups, lowValue } = parseGroups(out);
       const byId = new Map(kept.map((r) => [r.id, r]));
       let dropped = 0;
+      let lowValued = 0;
       for (const g of groups) {
         if (!byId.has(g.keep)) continue;
         for (const id of g.drop) {
@@ -90,7 +99,17 @@ async function dedupWithinChunk({ rowsByChunk, model, settings, tokens, log = ()
           dropped++;
         }
       }
-      if (dropped) log(`  基础问块内去重 ${chunkKey}：剔除 ${dropped}/${kept.length}`);
+      // 质量判断（与重复判断分离）：普通词/临时描述词的低价值基础问，独立标记可人工恢复
+      for (const v of lowValue) {
+        const r = byId.get(v.id);
+        if (!r || r.excluded) continue;
+        r.excluded = true;
+        r.excludedBy = "basic_low_value";
+        r.exclusionReason = `低价值概念：${v.reason}`;
+        droppedInfo.push({ level: "A-lowvalue", chunkKey, droppedId: v.id, reason: v.reason });
+        lowValued++;
+      }
+      if (dropped || lowValued) log(`  基础问块内去重 ${chunkKey}：重复剔除 ${dropped} · 低价值剔除 ${lowValued}/${kept.length}`);
     } catch (e) {
       log(`  基础问块内去重失败（${chunkKey}，保留全部）：${e.message}`);
     }
@@ -122,7 +141,7 @@ async function dedupWholeBook({ rows, model, settings, tokens, log = () => {}, s
     try {
       const list = batch.map((r, i) => ({ n: i + 1, id: r.id, chunk: r.chunkIndex, concept: r.basicConcept || "", question: r.question }));
       const out = await chatCompletion({ ...model, maxTokens: Math.min(8192, 600 + batch.length * 120) }, WHOLE_BOOK_PROMPT_EN + "\n\nQuestions:\n" + list.map((x) => `${x.n}. [id:${x.id}] [chunk ${x.chunk}] (concept: ${x.concept}) ${x.question}`).join("\n"), { timeoutMs: 300000, retries: 1, signal, tokens, stage: "基础问整本去重" });
-      const groups = parseGroups(out);
+      const { groups } = parseGroups(out); // 整本层只做重复判定（低价值概念已在 Level A 处理）
       const byId = new Map(batch.map((r) => [r.id, r]));
       for (const g of groups) {
         if (!byId.has(g.keep)) continue;

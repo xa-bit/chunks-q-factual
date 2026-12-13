@@ -194,8 +194,64 @@ function buildGenerationPlans(inputSet, settings) {
     scaling_relation: ["mathematical_expression", "variable_effects"],
     other_mathematical: ["mathematical_expression"],
   };
+  // aspect 优先级（超出上限时保高优先级）：表达式 > 推导 > 适用 > 项含义 > 变量影响 > 极限情形
+  const ASPECT_PRIORITY = ["mathematical_expression", "derivation", "applicability", "assumptions", "term_meaning", "variable_effects", "limiting_case"];
+  // 数学计划锚点：优先按证据/公式在 chunk 中的位置就近匹配知识点（上游 linked_points 偶有错标，
+  // 位置邻近可自动校正——数学内容属于谁，由"它的公式出现在谁的证据旁边"决定）；
+  // 无法定位时回退 linked_points → 块内首个知识点。
   const mathPlanNode = (mt) => {
-    // 关联知识点优先（可追溯）；无关联时回退该块首个知识点
+    const chunk = inputSet.indexes.chunkByKey.get(`${mt.documentId}::${mt.chunkId}`);
+    const content = chunk ? String(chunk.content || "") : "";
+    const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
+    // 归一化映射查找（证据/公式常跨行，原文 indexOf 归一化串必失败 → 建 norm 映射后定位再回映原位置）
+    let normInfo = null;
+    const normMapOf = () => {
+      if (normInfo) return normInfo;
+      let out = "";
+      const map = [];
+      for (let i = 0; i < content.length; i++) {
+        const ch = content[i];
+        if (/\s/.test(ch)) {
+          if (out.endsWith(" ")) continue;
+          out += " ";
+          map.push(i);
+        } else {
+          out += ch;
+          map.push(i);
+        }
+      }
+      normInfo = { text: out, map };
+      return normInfo;
+    };
+    const posAll = (quotes) => {
+      const out = [];
+      for (const q of quotes || []) {
+        // sourceEvidence 元素经 schema 归一化为 { quote, ... } 对象（数学目标侧可能仍是纯字符串）
+        const text = q && typeof q === "object" ? q.quote : q;
+        const at = normMapOf().text.indexOf(norm(text));
+        if (at >= 0) out.push(normMapOf().map[at]);
+      }
+      return out;
+    };
+    // 双向最小距离：M 的任一引用位置 vs KP 的任一证据位置取最近（用全部位置而非最早位置，
+    // 避免多证据知识点（如 K7 的两条证据相距 1400 字符）因首条证据远而错判）
+    const mPosList = posAll([...(mt.sourceEvidence || []), ...(mt.equations || [])]);
+    if (mPosList.length) {
+      let bestId = null;
+      let bestDist = Infinity;
+      for (const node of inputSet.nodesByChunk.get(mt.chunkId) || []) {
+        for (const p of posAll(node.sourceEvidence || [])) {
+          for (const m of mPosList) {
+            const dist = Math.abs(p - m);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestId = node.nodeId;
+            }
+          }
+        }
+      }
+      if (bestId) return bestId;
+    }
     for (const rid of mt.linkedPoints || []) {
       const nid = `${mt.documentId}::${mt.chunkId}::${rid}`;
       if (inputSet.nodes.has(nid)) return nid;
@@ -208,12 +264,15 @@ function buildGenerationPlans(inputSet, settings) {
     if (!anchorNodeId) continue; // 该块没有任何知识点可锚定（罕见）：跳过，审计仍可见
     const anchor = inputSet.nodes.get(anchorNodeId);
     let aspects = [...(ASPECTS_BY_TYPE[mt.type] || ASPECTS_BY_TYPE.other_mathematical)];
+    // 源文本展示了推导步 → 任何类型都派生 derivation（此前仅 type=derivation 派生，推导问稀缺的主因）
+    if (mt.derivationSteps.length && !aspects.includes("derivation")) aspects.push("derivation");
     if (!mt.derivationSteps.length) aspects = aspects.filter((a) => a !== "derivation");
     if (!mt.assumptions.length) aspects = aspects.filter((a) => a !== "assumptions");
     if (!mt.equations.length) aspects = aspects.filter((a) => a !== "term_meaning");
     if (!mt.variables.length || mt.variables.length < 2) aspects = aspects.filter((a) => a !== "variable_effects");
     if (!mt.applicability) aspects = aspects.filter((a) => a !== "applicability");
-    aspects = [...new Set(aspects)].slice(0, 4);
+    // 每目标 ≤3 个 aspect（按学习价值优先级保序，防止知识点名下问题过度展开）
+    aspects = [...new Set(aspects)].sort((a, b) => ASPECT_PRIORITY.indexOf(a) - ASPECT_PRIORITY.indexOf(b)).slice(0, 3);
     for (const aspect of aspects) {
       const plan = {
         planId: `mt::${mt.nodeId}#${aspect}`, generationType: "individual", scope: "single_document",

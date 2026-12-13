@@ -14,7 +14,13 @@
 
 const MAX_BASIC_PER_POINT = 3;
 const SLOT_WORD_HIT_RATIO = 0.6;
-const GENERIC_WORDS = new Set(["ocean", "oceans", "earth", "fluid", "water", "sea", "parcel", "element"]);
+const GENERIC_WORDS = new Set([
+  // 泛指普通词：不足以构成独立科学基础问（用户回归审查点名：wind/coast/ice 等）
+  "ocean", "oceans", "earth", "fluid", "water", "sea", "parcel", "element",
+  "wind", "winds", "coast", "coasts", "coastal", "ice", "current", "currents", "surface",
+  "hemisphere", "northern hemisphere", "southern hemisphere", "latitude", "depth", "layer",
+  "bottom", "top", "surface current", "sea surface", "flow", "flows", "motion", "movement",
+]);
 const STOPWORDS = new Set([
   "of", "the", "in", "on", "a", "an", "and", "or", "to", "for", "with", "by", "from", "per", "is", "are",
 ]);

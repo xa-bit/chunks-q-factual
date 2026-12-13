@@ -82,6 +82,11 @@ function normalizeGenerated(parsed, plans, { log = () => {} } = {}) {
       dropped.push(`批内同文本重复（${planId}）`);
       continue;
     }
+    // 一个计划一道题：同一 plan_id 的后续不同问题一律丢弃（计划结构是多目标的唯一来源）
+    if (items.some((it) => it.planId === planId)) {
+      dropped.push(`同 plan 多问（${planId}，仅保留首问）: ${question.slice(0, 40)}`);
+      continue;
+    }
     seen.add(key);
     items.push({ planId, question });
   }

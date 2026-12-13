@@ -163,7 +163,7 @@ function assembleContextText({ group, members, chunksUsed, relations, options })
 }
 
 const DEFAULT_CONTEXT_OPTIONS = {
-  perChunkMaxChars: 12000, // 每个 chunk 正文上限（超出截断并记录）
+  perChunkMaxChars: 30000, // 每个 chunk 正文上限（超出截断并记录；与 state.js 默认对齐，防两处漂移）
   maxContextChars: 48000, // 整包上下文上限
   maxChunksPerGroup: 12, // 成员 chunk 数上限（超出 → context_overflow）
   includePremise: true,

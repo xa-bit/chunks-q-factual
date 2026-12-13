@@ -372,10 +372,34 @@ console.log("== 数学目标 · 去重 · 覆盖 ==");
   const inputSet2 = { ...inputSet, mathTargets: new Map([[mtNoDeriv.nodeId, mtNoDeriv]]), mathTargetsByChunk: new Map([["chunk-001", [mtNoDeriv]]]) };
   const plans2 = buildGenerationPlans(inputSet2, {}).plans.filter((p) => p.aspect);
   check("数学规划：源不支撑的 aspect 不派生（无推导步→不规划 derivation）", plans2.length === 0);
-  check("去重解析：groups JSON → keep/drop/reason", (() => { const g = dedup.parseGroups('{"groups":[{"keep":"q1","drop":["q2","q3"],"reason":"same"}]}'); return g.length === 1 && g[0].keep === "q1" && g[0].drop.length === 2; })());
+  check("去重解析：groups JSON → keep/drop/reason + low_value", (() => { const { groups, lowValue } = dedup.parseGroups('{"groups":[{"keep":"q1","drop":["q2","q3"],"reason":"same"}],"low_value":[{"id":"q9","reason":"ordinary word"}]}'); return groups.length === 1 && groups[0].keep === "q1" && groups[0].drop.length === 2 && lowValue.length === 1 && lowValue[0].id === "q9"; })());
   const cov = qcov.buildCoverageReport(inputSet, [{ chunkRefs: [{ documentId: "doc", chunkId: "chunk-001" }], excluded: false, aspect: "mathematical_expression", mathTargetId: mt.nodeId }]);
   check("覆盖审计：全部公式覆盖且数学目标有问 → 无遗漏 chunks", cov.stats.chunks === 1 && cov.stats.omissionChunks === 0 && cov.stats.formulasDetected === 1 && cov.stats.mathTargetsNoQuestion === 0);
   const cov2 = qcov.buildCoverageReport(inputSet, [{ chunkRefs: [{ documentId: "doc", chunkId: "chunk-001" }], excluded: false }]);
+  // 修订: aspect 上限3(优先级保序) + 推导通用派生
+  const mt2 = { ...mt, type: "governing_equation", derivationSteps: ["step one"], variables: [{ symbol: "u" }, { symbol: "v" }], assumptions: [], applicability: "" };
+  const inputSet3 = { ...inputSet, mathTargets: new Map([[mt2.nodeId, mt2]]), mathTargetsByChunk: new Map([["chunk-001", [mt2]]]) };
+  const plans3 = buildGenerationPlans(inputSet3, {}).plans.filter((p) => p.aspect);
+  check("数学规划修订：有推导步的任何类型都派生 derivation 且 aspect ≤3", plans3.some((p) => p.aspect === "derivation") && plans3.length <= 3);
+  // 修订: 同 plan 多问拦截
+  const ng = require("../server/generation");
+  const norm2 = ng.normalizeGenerated([{ plan_id: "p1", question: "First question here?" }, { plan_id: "p1", question: "Different question entirely?" }], [{ planId: "p1" }], { log: () => {} });
+  check("生成归一化：同 plan 多问只收首问", norm2.items.length === 1 && norm2.items[0].question === "First question here?" && norm2.dropped.some((d) => d.includes("同 plan 多问")));
+  // 修订: 锚点按证据位置就近校正
+  const kA = { ...node, nodeId: "doc::chunk-001::KA", sourceEvidence: ["alpha beginning text"] };
+  const kB = { ...node, nodeId: "doc::chunk-001::KB", sourceEvidence: ["omega ending text"] };
+  const mtNear = { ...mt, linkedPoints: ["KA"], sourceEvidence: ["omega ending text"] };
+  const inputSet4 = {
+    chunks: [{ documentId: "doc", chunkId: "chunk-001", chunkIndex: 1, content: "alpha beginning text middle words omega ending text" }],
+    nodes: new Map([[kA.nodeId, kA], [kB.nodeId, kB]]),
+    nodesByChunk: new Map([["chunk-001", [kA, kB]]]),
+    mathTargets: new Map([[mtNear.nodeId, mtNear]]),
+    mathTargetsByChunk: new Map([["chunk-001", [mtNear]]]),
+    groups: [],
+    indexes: { chunkByKey: new Map([["doc::chunk-001", { documentId: "doc", chunkId: "chunk-001", chunkIndex: 1, content: "alpha beginning text middle words omega ending text" }]]) },
+  };
+  const plans4 = buildGenerationPlans(inputSet4, {}).plans.filter((p) => p.aspect);
+  check("数学规划修订：锚点按证据位置就近校正（linked 错标 KA → 位置就近选 KB）", plans4.length > 0 && plans4.every((p) => p.nodeIds[0] === "doc::chunk-001::KB"));
   check("覆盖审计：数学目标无问 → 识别遗漏", cov2.stats.mathTargetsNoQuestion === 1 && cov2.stats.omissionChunks === 1 && cov2.markdown.includes("没有任何问题"));
 }
 
