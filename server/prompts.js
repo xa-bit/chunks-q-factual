@@ -155,8 +155,9 @@ This basic batch is a SIBLING of the advanced individual batch: advanced questio
 - Prefer 5-14 words, short and simple. One primary information target; no compound "and" requests.
 - Preserve established scientific terminology and standard named concepts. Do not introduce author-year citations.
 - Use general scientific knowledge only to interpret terminology; do not introduce unsupported mechanisms, values, or conclusions.
-- Return valid JSON only: [{"plan_id":"...","question":"..."}]
-Return exactly one object per plan. No answers, reasoning, evidence, perspectives, or extra fields.
+- Return valid JSON only: [{"plan_id":"...","question":"...","evidence_quotes":["..."]}]
+Return exactly one object per plan.
+For each question, "evidence_quotes" must contain 1-3 short passages copied EXACTLY (verbatim, character-for-character) from the Source Context that most directly support answering the question. Each quote must be one contiguous substring of the Source Context (never paraphrased, merged, or completed), at most 300 characters. Quote from the plan's own source chunk passages; never quote prompt headers, plan metadata, or knowledge-point propositions. If no passage directly supports the question, return an empty array. No answers, reasoning, perspectives, or extra fields.
 
 ## Approved Basic Question Plans
 {{plans}}
@@ -199,8 +200,9 @@ Use the discriminating details from the source context to make the question spec
 - The question must stand alone: no "according to the passage", "in the text", "as mentioned above", "in this chapter", "the author states", figure/table/page/section references, or any document navigation.
 - Preserve established scientific terminology and standard named concepts (e.g., Redfield ratio, Monod kinetics, Droop equation). Do not introduce author-year citations.
 - For quantitative questions, all information required to answer must be available in the context or stated in the question.
-- Return valid JSON only: [{"plan_id":"...","question":"..."}]
-Return exactly one object per plan. No answers, reasoning, evidence, perspectives, or extra fields.
+- Return valid JSON only: [{"plan_id":"...","question":"...","evidence_quotes":["..."]}]
+Return exactly one object per plan.
+For each question, "evidence_quotes" must contain 1-3 short passages copied EXACTLY (verbatim, character-for-character) from the Source Context that most directly support answering the question. Each quote must be one contiguous substring of the Source Context (never paraphrased, merged, or completed), at most 300 characters. Quote from the plan's own source chunk passages; never quote prompt headers, plan metadata, or knowledge-point propositions. If no passage directly supports the question, return an empty array. No answers, reasoning, perspectives, or extra fields.
 
 ## Approved Individual Question Plans
 {{plans}}

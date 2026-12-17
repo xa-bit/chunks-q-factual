@@ -22,7 +22,7 @@ const {
   extractJson, fillTemplate,
 } = require("./prompts");
 const { buildBasicQuestionPlans } = require("./basic-plans");
-const { autoEvidence, seededShuffle, batchesOf } = require("./qutil");
+const { autoEvidence, verifyQuote, seededShuffle, batchesOf } = require("./qutil");
 const { GENERATION_TYPE_ALIASES, ROLE_LABELS, trackForKnowledgeTargets } = require("./ga");
 const { chunksStem, outputPaths } = require("./scanner");
 const { loadChunksFile, loadQuestionsFile, writeReviewFile } = require("./review");
@@ -136,6 +136,7 @@ function toQuestionRow(q, i, run) {
     chunkName: primary.chapterPath && primary.chapterPath.length ? primary.chapterPath.join(" > ") : `${primary.documentId} / ${primary.chunkId}`,
     chunkContent: q.chunkContent || "",
     evidence: q.evidence || null,
+    evidenceQuotes: q.evidenceQuotes || null,
     qCheck: null, qOverlap: null, qOverlapGlobal: null,
     formatCheck: null, formatLlm: null, sampleCheck: null,
     tokens: q.tokens || null,
@@ -477,7 +478,7 @@ function loadQuestionRows(paths) {
 // 主流程
 // ---------------------------------------------------------------------------
 
-async function processQuestions({ mode, documents, groupsPath = "", relationsPath = "", outDir, run, settings, log = () => {}, stop = { stopped: false }, force = false, onlyTypes }) {
+async function processQuestions({ mode, documents, groupsPath = "", relationsPath = "", outDir, run, settings, log = () => {}, stop = { stopped: false }, force = false, onlyTypes, onlyChunks = null }) {
   const started = Date.now();
   const paths = outputPaths(outDir, run);
   fs.mkdirSync(outDir, { recursive: true });
@@ -517,6 +518,16 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
   log(`生成计划：${executable.length} 个；就绪 ${statusCounts.ready || 0}，incomplete ${statusCounts.incomplete || 0}，overflow ${statusCounts.context_overflow || 0}`);
   if (!readyPlans.length) throw new Error("没有可执行的生成计划");
 
+  // 定向重跑模式（onlyChunks）：只有目标 chunk 的 individual/individual_basic 计划参与生成与缓存，
+  // 其余计划的问题行从既有 -q-all.jsonl 按 planId 原样携带（保留人工审阅与剔除状态）。
+  const onlySet = Array.isArray(onlyChunks) && onlyChunks.length ? new Set(onlyChunks.map((n) => Number(n))) : null;
+  const planChunkNum = (p) => {
+    const m = /::chunk-(\d+)(?::|$)/i.exec(String((p.nodeIds && p.nodeIds[0]) || p.planId || ""));
+    return m ? parseInt(m[1], 10) : null;
+  };
+  const isTargetPlan = (p) => !onlySet || ((p.generationType === "individual" || p.generationType === "individual_basic") && onlySet.has(planChunkNum(p)));
+  if (onlySet) log(`定向重跑：仅 chunks ${[...onlySet].sort((a, b) => a - b).join(",")} 的 individual 计划重新生成，其余计划沿用既有问题行`);
+
   // 3. 预检
   log(`模型服务预检：${model.endpoint} …`);
   const probe = await preflightModel(model, { signal });
@@ -534,6 +545,7 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
   const cached = new Map();
   let cacheHits = 0;
   for (const plan of readyPlans) {
+    if (!isTargetPlan(plan)) continue; // 定向模式：非目标计划不生成、不查缓存
     const packet = packets.get(plan.planId);
     const key = planCacheKey({ plan, packet, run, settings, model, modelSig, promptMd5s });
     if (!force) {
@@ -541,7 +553,7 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
       if (hit) { cached.set(plan.planId, { ...hit, key, packet, plan, aspect: plan.aspect || null, mathTargetId: plan.mathTargetId || null }); cacheHits++; }
     }
   }
-  const toGenerate = readyPlans.filter((p) => !cached.has(p.planId));
+  const toGenerate = readyPlans.filter((p) => isTargetPlan(p) && !cached.has(p.planId));
   log(`计划缓存：命中 ${cacheHits}，需生成 ${toGenerate.length}`);
 
   // 5. 生成
@@ -621,12 +633,25 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
   if (contextFailures.length) log(`上下文构建失败：${contextFailures.length} 个计划未生成`);
 
   // 7. 行构造
+  let quotesVerified = 0;
+  let quotesDropped = 0;
   const rows = items.map((it, i) => {
     const plan = it.plan;
     const packet = it.packet;
     const primaryDoc = packet.members[0];
     const primaryContent = primaryDoc.chunkId ? (inputSet.indexes.chunkByKey.get(`${primaryDoc.documentId}::${primaryDoc.chunkId}`) || {}).content || "" : "";
     const ev = autoEvidence(it.question, primaryContent) || autoEvidence(it.question, packet.contextText);
+    // 问题级原文证据（模型返回的逐字引文）：落库前逐条对原始 chunk 正文验证；
+    // 验证失败即丢弃（不复制知识点 sourceEvidence、不用整段上下文顶替）
+    const evidenceQuotes = [];
+    for (const raw of Array.isArray(it.evidenceQuotes) ? it.evidenceQuotes : []) {
+      const quote = String(raw || "").replace(/\s+/g, " ").trim();
+      if (!quote) continue;
+      const v = verifyQuote(primaryContent, quote);
+      if (v.ok) evidenceQuotes.push({ quote, verified: true, method: v.method });
+      else quotesDropped++;
+    }
+    quotesVerified += evidenceQuotes.length;
     const track = trackForKnowledgeTargets(inputSet.nodes, plan.nodeIds);
     return toQuestionRow({
       question: it.question, generationType: plan.generationType, scope: plan.scope,
@@ -634,9 +659,39 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
       knowledgeTargets: plan.nodeIds, documentIds: packet.documentIds, track,
       aspect: plan.aspect || null, mathTargetId: plan.mathTargetId || null,
       chunkContent: buildChunkContent(packet), packet,
-      evidence: ev ? { quote: ev, auto: true } : null, tokens: it.tokens || null,
+      evidence: ev ? { quote: ev, auto: true } : null,
+      evidenceQuotes: evidenceQuotes.length ? evidenceQuotes : null, tokens: it.tokens || null,
     }, i, run);
   });
+  if (quotesVerified || quotesDropped) log(`问题级证据引文验证：通过 ${quotesVerified} 条，剔除未命中 ${quotesDropped} 条`);
+
+  // 定向重跑合并：非目标计划（及目标计划中本次未产出者）沿用既有 -q-all 行
+  let newPlanIds = new Set(rows.map((r) => r.planId));
+  if (onlySet) {
+    const existingAll = loadQuestionsFile(paths.qAll);
+    const existingByPlan = new Map(existingAll.filter((r) => r.planId).map((r) => [r.planId, r]));
+    const newByPlan = new Map(rows.map((r) => [r.planId, r]));
+    const merged = [];
+    const carriedOld = { kept: 0, missing: 0, reusedFailedTarget: 0 };
+    for (const p of executable) {
+      if (newByPlan.has(p.planId)) { merged.push(newByPlan.get(p.planId)); continue; }
+      const old = existingByPlan.get(p.planId);
+      if (old) {
+        if (isTargetPlan(p)) carriedOld.reusedFailedTarget++;
+        else carriedOld.kept++;
+        merged.push(old);
+      } else if (!isTargetPlan(p)) {
+        carriedOld.missing++;
+      }
+    }
+    // 陈旧行（计划已不存在于本次计划集）原样保留，防静默丢失
+    const inPlans = new Set(executable.map((p) => p.planId));
+    for (const r of existingAll) if (r.planId && !inPlans.has(r.planId)) merged.push(r);
+    log(`定向重跑合并：新行 ${newByPlan.size}，沿用既有 ${carriedOld.kept}（目标 chunk 未产出沿用旧行 ${carriedOld.reusedFailedTarget}，无既有行跳过 ${carriedOld.missing}）`);
+    rows.length = 0;
+    rows.push(...merged);
+    newPlanIds = new Set(newByPlan.keys());
+  }
   if (!rows.length) throw new Error("未生成任何问题");
 
   // 8. 规则式格式自查
@@ -644,8 +699,9 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
   const fmtBad = rows.filter((r) => r.formatCheck && r.formatCheck.ok === false);
   if (fmtBad.length) log(`格式自查：${fmtBad.length} 问命中来源指向表述，将剔除`);
 
-  // 9. 汇总剔除标记
+  // 9. 汇总剔除标记（定向模式：只重判新行，沿用行的人工/剔除状态原样保留）
   for (const r of rows) {
+    if (onlySet && !newPlanIds.has(r.planId)) continue;
     if (r.formatCheck && r.formatCheck.ok === false) {
       r.excluded = true; r.excludedBy = "format"; r.exclusionReason = (r.formatCheck.hits || []).join("；");
     }
@@ -663,20 +719,25 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
     if (dedupCfg.withinChunk !== false) {
       const byChunk = new Map();
       for (const r of basicRows) {
+        if (onlySet && !newPlanIds.has(r.planId)) continue; // 定向模式：只对目标 chunk 的新基础问去重
         const ref = (r.chunkRefs && r.chunkRefs[0]) || {};
         const ck = `${ref.documentId}::${ref.chunkId}`;
         if (!byChunk.has(ck)) byChunk.set(ck, []);
         byChunk.get(ck).push(r);
       }
-      log(`基础问块内去重：${byChunk.size} 块 / ${basicRows.length} 问`);
-      const resA = await basicDedup.dedupWithinChunk({ rowsByChunk: byChunk, model: dedupModel, settings, tokens, log, stop, signal });
-      dedupInfo.push(...resA.droppedInfo);
+      if (byChunk.size) {
+        log(`基础问块内去重：${byChunk.size} 块 / ${[...byChunk.values()].reduce((n, a) => n + a.length, 0)} 问`);
+        const resA = await basicDedup.dedupWithinChunk({ rowsByChunk: byChunk, model: dedupModel, settings, tokens, log, stop, signal });
+        dedupInfo.push(...resA.droppedInfo);
+      }
     }
-    if (dedupCfg.wholeBook !== false && !stop.stopped) {
+    if (dedupCfg.wholeBook !== false && !stop.stopped && !onlySet) { // 定向模式跳过整本去重（其余 chunk 行原样沿用）
       const keptCount = basicRows.filter((r) => !r.excluded).length;
       log(`基础问整本去重：${keptCount} 问`);
       const resB = await basicDedup.dedupWholeBook({ rows: basicRows, model: dedupModel, settings, tokens, log, stop, signal });
       dedupInfo.push(...resB.droppedInfo);
+    } else if (onlySet) {
+      log(`定向重跑：跳过整本去重（非目标 chunk 沿用行保持既有剔除状态）`);
     }
     const droppedTotal = basicRows.filter((r) => r.excluded).length;
     if (droppedTotal) log(`基础问去重完成：剔除 ${droppedTotal}/${basicRows.length}（原因随行保留于 -q-all）`);
@@ -713,7 +774,23 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
   writeStatusFile(paths.status, rows);
   writeJsonl(paths.qAll, rows);
   writeJsonl(paths.q, keptRowsFinal);
-  writeJsonl(paths.plan, planRecords);
+  // 定向模式：计划记录与既有计划文件合并（目标 chunk 的 individual 记录以本次为准，其余沿用）
+  let planRecordsOut = planRecords;
+  if (onlySet) {
+    const targetChunkRe = /::chunk-(\d+)(?::|$)/i;
+    const isTargetRec = (rec) => {
+      if (rec.generationType !== "individual" && rec.generationType !== "individual_basic") return false;
+      const s = String(rec.planId || rec.chunkKey || "");
+      const m = targetChunkRe.exec(/::chunk-\d+::/.test(s) ? s : s + "::");
+      return m ? onlySet.has(parseInt(m[1], 10)) : false;
+    };
+    let oldPlanRecs = [];
+    try {
+      oldPlanRecs = fs.readFileSync(paths.plan, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((r) => !isTargetRec(r));
+    } catch { /* 无旧计划文件 */ }
+    planRecordsOut = [...oldPlanRecs, ...planRecords];
+  }
+  writeJsonl(paths.plan, planRecordsOut);
 
   // 两个精简审阅文件
   const runBase = path.join(outDir, run);
@@ -756,6 +833,7 @@ async function processQuestions({ mode, documents, groupsPath = "", relationsPat
     promptMd5: promptMd5s, quota: null,
     counts: { questions: rows.length, kept: keptRowsFinal.length, excluded: rows.length - keptRowsFinal.length },
     workflow,
+    ...(onlySet ? { partialRegen: { chunks: [...onlySet].sort((a, b) => a - b), at: nowIso(), note: "定向重跑：仅目标 chunks 的 individual/individual_basic 计划重新生成（含问题级原文证据引文），其余 chunk 问题行沿用 -q-all" } } : {}),
     files: { questions: path.basename(paths.q), questionsAll: path.basename(paths.qAll), plan: path.basename(paths.plan), stats: path.basename(paths.stats), review: path.basename(paths.review), browse: path.basename(paths.browse), audit: path.basename(paths.audit), auditJson: path.basename(paths.auditJson), status: path.basename(paths.status) },
   }, null, 2), "utf8");
 

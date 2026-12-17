@@ -88,7 +88,13 @@ function normalizeGenerated(parsed, plans, { log = () => {} } = {}) {
       continue;
     }
     seen.add(key);
-    items.push({ planId, question });
+    // 问题级原文证据引文（可选）：逐条 trim、去空、限量；逐字验证在 pipeline 落库前完成
+    const evidenceQuotes = (Array.isArray(it.evidence_quotes) ? it.evidence_quotes : [])
+      .map((x) => String(x || "").replace(/\s+/g, " ").trim())
+      .filter((x) => x.length >= 10)
+      .slice(0, 4)
+      .map((x) => x.slice(0, 800));
+    items.push({ planId, question, evidenceQuotes });
   }
   const missing = plans.map((p) => p.planId).filter((id) => !items.some((it) => it.planId === id));
   for (const d of dropped) log(`  生成结果剔除：${d}`);
@@ -292,11 +298,11 @@ async function runIndividualGeneration({ plans, packets, model, settings, tokens
       }
       let capturedUsage = null;
       void capturedUsage;
-      const produced = parsed.items.map((it) => ({ planId: it.planId, question: it.question }));
+      const produced = parsed.items.map((it) => ({ planId: it.planId, question: it.question, evidenceQuotes: Array.isArray(it.evidenceQuotes) ? it.evidenceQuotes : [] }));
       const producedByPlan = new Map(produced.map((x) => [x.planId, x]));
       for (const it of produced) {
         const entry = batch.find((b) => b.plan.planId === it.planId);
-        items.push({ planId: it.planId, question: it.question, packet: entry.packet, plan: entry.plan, usage: null });
+        items.push({ planId: it.planId, question: it.question, evidenceQuotes: it.evidenceQuotes, packet: entry.packet, plan: entry.plan, usage: null });
       }
       planRecords.push({ chunkKey, status: parsed.missing.length ? "partial" : "completed", total: batch.length, produced: produced.length, missing: parsed.missing, retries });
       log(`  ${basic ? "基础" : "个体"}生成 ${chunkKey}：${produced.length}/${batch.length} 问${retries ? `（补齐 ${retries} 轮）` : ""}`);

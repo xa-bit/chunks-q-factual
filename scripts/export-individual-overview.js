@@ -24,6 +24,7 @@ function parseArgs(argv) {
     if (a === "--run") args.run = argv[++i];
     else if (a === "--chunks") args.chunks = argv[++i];
     else if (a === "--max-per-part") args.maxPerPart = Number(argv[++i]);
+    else if (a === "--part") args.part = Number(argv[++i]);
     else args.qDir = a;
   }
   return args;
@@ -89,7 +90,13 @@ function main() {
       if (!chunkNum || !parts[2]) continue;
       const key = `${parseInt(chunkNum[1], 10)}::${parts[2]}`;
       if (!qByKp.has(key)) qByKp.set(key, []);
-      qByKp.get(key).push({ type: row.generationType || "individual", question: row.question });
+      // 问题级原文证据：只带模型返回并已验证的 evidenceQuotes；
+      // 关键词自动匹配的 evidence.auto 不作语义证据传给总览（不绘制阴影）
+      qByKp.get(key).push({
+        type: row.generationType || "individual",
+        question: row.question,
+        evidenceQuotes: Array.isArray(row.evidenceQuotes) ? row.evidenceQuotes : null,
+      });
     }
   }
   const stem = run;
@@ -106,6 +113,7 @@ function main() {
     qByKp,
     qRun: run,
     maxChunksPerPart: args.maxPerPart,
+    onlyPart: args.part || 0,
     knowledgePath,
     chunkKnowledgePath,
   });

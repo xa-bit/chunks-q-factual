@@ -27,15 +27,32 @@ function verifyEvidence(evidence, content) {
   return n.length >= 15 && normText(content).includes(n);
 }
 
+/**
+ * 逐字引文验证（问题级证据契约）：返回 { ok, method }
+ * method: "exact" 原样子串命中 / "norm" 空白归一化命中 / null 未命中。
+ * 与总览渲染的 findQuote 使用同一空白归一化口径，保证「落库 verified ⇒ 总览可定位」。
+ */
+function verifyQuote(content, quote) {
+  const q = String(quote || "").replace(/\s+/g, " ").trim();
+  if (q.length < 10) return { ok: false, method: null };
+  const c = String(content || "");
+  if (c.includes(q)) return { ok: true, method: "exact" };
+  if (c.replace(/\s+/g, " ").includes(q)) return { ok: true, method: "norm" };
+  return { ok: false, method: null };
+}
+
 const EVIDENCE_STOPWORDS = new Set(
   ("what which whose how why does do is are was were the a an of in on for to and or with from by that this these those it its their there here be been being as at into than then when where who can could should would will may might must about between across per each other more most less least such very using used use based given this study paper research work also however therefore thus".split(" "))
 );
+
+/** 上下文包注入的元信息行（不是原文证据，autoEvidence 必须排除） */
+const PACKET_META_LINE = /^(knowledge point \[|\[chunkid:|\[chapter:|--- source document|\[premises|\[truncated|…?\[truncated)/i;
 
 /** 旧格式（纯字符串）问题的证据自动回定位：按问题关键词命中最多的原句 */
 function autoEvidence(question, body) {
   const terms = [...new Set((String(question).toLowerCase().match(/[a-z\u4e00-\u9fff]{3,}/g) || []).filter((w) => !EVIDENCE_STOPWORDS.has(w)))];
   if (!terms.length) return null;
-  const sentences = splitSentencesProtected(body).map((x) => x.trim()).filter((x) => x.length > 20);
+  const sentences = splitSentencesProtected(body).map((x) => x.trim()).filter((x) => x.length > 20 && !PACKET_META_LINE.test(x));
   let best = null;
   let bestHits = 0;
   for (const sen of sentences) {
@@ -126,6 +143,7 @@ function batchesOf(arr, size) {
 module.exports = {
   normText,
   verifyEvidence,
+  verifyQuote,
   autoEvidence,
   splitSentencesProtected,
   premiseAppendix,

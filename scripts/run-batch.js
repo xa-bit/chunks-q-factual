@@ -6,7 +6,7 @@ const fs = require("fs");
 
 const KEY = fs.readFileSync("/tmp/.dskey", "utf8").trim();
 const RUN = require("path").join(__dirname, "run-questions.js");
-const TRY = "/Users/xsc/d/try";
+const TRY = "/Users/xsc/d/try/book";
 
 const TASKS = [
   {

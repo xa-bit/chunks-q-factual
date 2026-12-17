@@ -1,0 +1,284 @@
+# Evidence comparison: knowledge-point vs question evidence (chunks 16–20)
+
+Generated: 2026-12-16T00:26:50.929Z
+
+Location method: identical to the overview renderer (`findQuote` in `server/overview-md.js`; only verified exact/norm unique matches are counted).
+
+## chunk-016 (17386 chars)
+
+- **K1** · Intro-Oceanography-processed-individual-q1: K 235 chars / Q 293 chars / overlap 144 chars — partial overlap
+- **K1** · Intro-Oceanography-processed-individual-q116 (basic): K 235 chars / Q 78 chars / overlap 0 chars — disjoint
+- **K1** · Intro-Oceanography-processed-individual-q117 (basic): K 235 chars / Q 151 chars / overlap 0 chars — disjoint
+- **K1** · Intro-Oceanography-processed-individual-q118 (basic): K 235 chars / Q 144 chars / overlap 144 chars — partial overlap
+- **K1** · Intro-Oceanography-processed-individual-q11: K 235 chars / Q 200 chars / overlap 0 chars — disjoint
+- **K1** · Intro-Oceanography-processed-individual-q12: K 235 chars / Q 328 chars / overlap 0 chars — disjoint
+- **K1** · Intro-Oceanography-processed-individual-q13: K 235 chars / Q 300 chars / overlap 0 chars — disjoint
+- **K2** · Intro-Oceanography-processed-individual-q2: K 50 chars / Q 409 chars / overlap 50 chars — partial overlap
+- **K2** · Intro-Oceanography-processed-individual-q119 (basic): K 50 chars / Q 109 chars / overlap 0 chars — disjoint
+- **K2** · Intro-Oceanography-processed-individual-q120 (basic): K 50 chars / Q 128 chars / overlap 0 chars — disjoint
+- **K2** · Intro-Oceanography-processed-individual-q121 (basic): K 50 chars / Q 53 chars / overlap 0 chars — disjoint
+- **K3** · Intro-Oceanography-processed-individual-q3: K 338 chars / Q 271 chars / overlap 87 chars — partial overlap
+- **K3** · Intro-Oceanography-processed-individual-q122 (basic): K 338 chars / Q 114 chars / overlap 114 chars — partial overlap
+- **K3** · Intro-Oceanography-processed-individual-q123 (basic): K 338 chars / Q 185 chars / overlap 87 chars — partial overlap
+- **K3** · Intro-Oceanography-processed-individual-q124 (basic): K 338 chars / Q 185 chars / overlap 87 chars — partial overlap
+- **K3** · Intro-Oceanography-processed-individual-q14: K 338 chars / Q 306 chars / overlap 87 chars — partial overlap
+- **K3** · Intro-Oceanography-processed-individual-q15: K 338 chars / Q 205 chars / overlap 0 chars — disjoint
+- **K3** · Intro-Oceanography-processed-individual-q16: K 338 chars / Q 321 chars / overlap 87 chars — partial overlap
+- **K3** · Intro-Oceanography-processed-individual-q17: K 338 chars / Q 246 chars / overlap 0 chars — disjoint
+- **K3** · Intro-Oceanography-processed-individual-q18: K 338 chars / Q 254 chars / overlap 0 chars — disjoint
+- **K3** · Intro-Oceanography-processed-individual-q19: K 338 chars / Q 236 chars / overlap 87 chars — partial overlap
+- **K4** · Intro-Oceanography-processed-individual-q4: K 218 chars / Q 258 chars / overlap 122 chars — partial overlap
+- **K4** · Intro-Oceanography-processed-individual-q125 (basic): K 218 chars / Q 102 chars / overlap 0 chars — disjoint
+- **K4** · Intro-Oceanography-processed-individual-q126 (basic): K 218 chars / Q 165 chars / overlap 0 chars — disjoint
+- **K4** · Intro-Oceanography-processed-individual-q127 (basic): K 218 chars / Q 34 chars / overlap 0 chars — disjoint
+- **K4** · Intro-Oceanography-processed-individual-q20: K 218 chars / Q 258 chars / overlap 122 chars — partial overlap
+- **K4** · Intro-Oceanography-processed-individual-q21: K 218 chars / Q 287 chars / overlap 122 chars — partial overlap
+- **K4** · Intro-Oceanography-processed-individual-q22: K 218 chars / Q 97 chars / overlap 0 chars — disjoint
+- **K4** · Intro-Oceanography-processed-individual-q29: K 218 chars / Q 129 chars / overlap 0 chars — disjoint
+- **K4** · Intro-Oceanography-processed-individual-q30: K 218 chars / Q 129 chars / overlap 0 chars — disjoint
+- **K5** · Intro-Oceanography-processed-individual-q5: K 178 chars / Q 224 chars / overlap 178 chars — partial overlap
+- **K5** · Intro-Oceanography-processed-individual-q128 (basic): K 178 chars / Q 110 chars / overlap 86 chars — partial overlap
+- **K5** · Intro-Oceanography-processed-individual-q129 (basic): K 178 chars / Q 89 chars / overlap 0 chars — disjoint
+- **K5** · Intro-Oceanography-processed-individual-q130 (basic): K 178 chars / Q 89 chars / overlap 0 chars — disjoint
+- **K5** · Intro-Oceanography-processed-individual-q23: K 178 chars / Q 153 chars / overlap 86 chars — partial overlap
+- **K5** · Intro-Oceanography-processed-individual-q24: K 178 chars / Q 148 chars / overlap 0 chars — disjoint
+- **K5** · Intro-Oceanography-processed-individual-q25: K 178 chars / Q 169 chars / overlap 92 chars — partial overlap
+- **K6** · Intro-Oceanography-processed-individual-q6: K 351 chars / Q 366 chars / overlap 276 chars — partial overlap
+- **K6** · Intro-Oceanography-processed-individual-q131 (basic): K 351 chars / Q 216 chars / overlap 0 chars — disjoint
+- **K6** · Intro-Oceanography-processed-individual-q132 (basic): K 351 chars / Q 66 chars / overlap 66 chars — partial overlap
+- **K6** · Intro-Oceanography-processed-individual-q133 (basic): K 351 chars / Q 210 chars / overlap 210 chars — partial overlap
+- **K6** · Intro-Oceanography-processed-individual-q26: K 351 chars / Q 156 chars / overlap 66 chars — partial overlap
+- **K6** · Intro-Oceanography-processed-individual-q27: K 351 chars / Q 154 chars / overlap 66 chars — partial overlap
+- **K6** · Intro-Oceanography-processed-individual-q28: K 351 chars / Q 156 chars / overlap 66 chars — partial overlap
+- **K7** · Intro-Oceanography-processed-individual-q7: K 532 chars / Q 376 chars / overlap 376 chars — partial overlap
+- **K7** · Intro-Oceanography-processed-individual-q143 (basic): K 532 chars / Q 84 chars / overlap 0 chars — disjoint
+- **K7** · Intro-Oceanography-processed-individual-q144 (basic): K 532 chars / Q 46 chars / overlap 0 chars — disjoint
+- **K7** · Intro-Oceanography-processed-individual-q134 (basic): K 532 chars / Q 132 chars / overlap 132 chars — partial overlap
+- **K8** · Intro-Oceanography-processed-individual-q8: K 318 chars / Q 323 chars / overlap 230 chars — partial overlap
+- **K8** · Intro-Oceanography-processed-individual-q135 (basic): K 318 chars / Q 87 chars / overlap 87 chars — partial overlap
+- **K8** · Intro-Oceanography-processed-individual-q136 (basic): K 318 chars / Q 163 chars / overlap 0 chars — disjoint
+- **K8** · Intro-Oceanography-processed-individual-q137 (basic): K 318 chars / Q 130 chars / overlap 0 chars — disjoint
+- **K9** · Intro-Oceanography-processed-individual-q9: K 231 chars / Q 481 chars / overlap 231 chars — partial overlap
+- **K9** · Intro-Oceanography-processed-individual-q138 (basic): K 231 chars / Q 119 chars / overlap 0 chars — disjoint
+- **K9** · Intro-Oceanography-processed-individual-q145 (basic): K 231 chars / Q 87 chars / overlap 0 chars — disjoint
+- **K9** · Intro-Oceanography-processed-individual-q139 (basic): K 231 chars / Q 114 chars / overlap 0 chars — disjoint
+- **K9** · Intro-Oceanography-processed-individual-q31: K 231 chars / Q 187 chars / overlap 0 chars — disjoint
+- **K9** · Intro-Oceanography-processed-individual-q32: K 231 chars / Q 267 chars / overlap 99 chars — partial overlap
+- **K10** · Intro-Oceanography-processed-individual-q10: K 256 chars / Q 386 chars / overlap 196 chars — partial overlap
+- **K10** · Intro-Oceanography-processed-individual-q140 (basic): K 256 chars / Q 130 chars / overlap 0 chars — disjoint
+- **K10** · Intro-Oceanography-processed-individual-q141 (basic): K 256 chars / Q 163 chars / overlap 0 chars — disjoint
+- **K10** · Intro-Oceanography-processed-individual-q142 (basic): K 256 chars / Q 115 chars / overlap 115 chars — partial overlap
+- **K10** · Intro-Oceanography-processed-individual-q33: K 256 chars / Q 101 chars / overlap 0 chars — disjoint
+- **K10** · Intro-Oceanography-processed-individual-q34: K 256 chars / Q 297 chars / overlap 196 chars — partial overlap
+
+## chunk-017 (12705 chars)
+
+- **K1** · Intro-Oceanography-processed-individual-q35: K 147 chars / Q 432 chars / overlap 147 chars — partial overlap
+- **K1** · Intro-Oceanography-processed-individual-q147 (basic): K 147 chars / Q 136 chars / overlap 0 chars — disjoint
+- **K1** · Intro-Oceanography-processed-individual-q148 (basic): K 147 chars / Q 149 chars / overlap 0 chars — disjoint
+- **K1** · Intro-Oceanography-processed-individual-q43: K 147 chars / Q 83 chars / overlap 0 chars — disjoint
+- **K1** · Intro-Oceanography-processed-individual-q44: K 147 chars / Q 147 chars / overlap 147 chars — identical
+- **K1** · Intro-Oceanography-processed-individual-q45: K 147 chars / Q 206 chars / overlap 147 chars — partial overlap
+- **K2** · Intro-Oceanography-processed-individual-q36: K 307 chars / Q 542 chars / overlap 307 chars — partial overlap
+- **K2** · Intro-Oceanography-processed-individual-q149 (basic): K 307 chars / Q 161 chars / overlap 76 chars — partial overlap
+- **K2** · Intro-Oceanography-processed-individual-q150 (basic): K 307 chars / Q 147 chars / overlap 0 chars — disjoint
+- **K2** · Intro-Oceanography-processed-individual-q151 (basic): K 307 chars / Q 0 chars / overlap 0 chars — ⚠ no model quotes
+- **K2** · Intro-Oceanography-processed-individual-q46: K 307 chars / Q 88 chars / overlap 0 chars — disjoint
+- **K2** · Intro-Oceanography-processed-individual-q47: K 307 chars / Q 494 chars / overlap 188 chars — partial overlap
+- **K2** · Intro-Oceanography-processed-individual-q48: K 307 chars / Q 423 chars / overlap 188 chars — partial overlap
+- **K2** · Intro-Oceanography-processed-individual-q49: K 307 chars / Q 322 chars / overlap 0 chars — disjoint
+- **K2** · Intro-Oceanography-processed-individual-q50: K 307 chars / Q 136 chars / overlap 0 chars — disjoint
+- **K3** · Intro-Oceanography-processed-individual-q37: K 349 chars / Q 407 chars / overlap 348 chars — partial overlap
+- **K3** · Intro-Oceanography-processed-individual-q152 (basic): K 349 chars / Q 196 chars / overlap 0 chars — disjoint
+- **K3** · Intro-Oceanography-processed-individual-q153 (basic): K 349 chars / Q 0 chars / overlap 0 chars — ⚠ no model quotes
+- **K3** · Intro-Oceanography-processed-individual-q154 (basic): K 349 chars / Q 0 chars / overlap 0 chars — ⚠ no model quotes
+- **K4** · Intro-Oceanography-processed-individual-q38: K 331 chars / Q 414 chars / overlap 331 chars — partial overlap
+- **K4** · Intro-Oceanography-processed-individual-q155 (basic): K 331 chars / Q 83 chars / overlap 83 chars — partial overlap
+- **K4** · Intro-Oceanography-processed-individual-q156 (basic): K 331 chars / Q 82 chars / overlap 0 chars — disjoint
+- **K4** · Intro-Oceanography-processed-individual-q157 (basic): K 331 chars / Q 104 chars / overlap 104 chars — partial overlap
+- **K5** · Intro-Oceanography-processed-individual-q39: K 365 chars / Q 332 chars / overlap 266 chars — partial overlap
+- **K5** · Intro-Oceanography-processed-individual-q158 (basic): K 365 chars / Q 0 chars / overlap 0 chars — ⚠ no model quotes
+- **K6** · Intro-Oceanography-processed-individual-q40: K 510 chars / Q 425 chars / overlap 425 chars — partial overlap
+- **K6** · Intro-Oceanography-processed-individual-q160 (basic): K 510 chars / Q 98 chars / overlap 98 chars — partial overlap
+- **K6** · Intro-Oceanography-processed-individual-q161 (basic): K 510 chars / Q 0 chars / overlap 0 chars — ⚠ no model quotes
+- **K7** · Intro-Oceanography-processed-individual-q41: K 410 chars / Q 414 chars / overlap 260 chars — partial overlap
+- **K7** · Intro-Oceanography-processed-individual-q165 (basic): K 410 chars / Q 85 chars / overlap 0 chars — disjoint
+- **K7** · Intro-Oceanography-processed-individual-q162 (basic): K 410 chars / Q 0 chars / overlap 0 chars — ⚠ no model quotes
+- **K7** · Intro-Oceanography-processed-individual-q163 (basic): K 410 chars / Q 112 chars / overlap 0 chars — disjoint
+- **K7** · Intro-Oceanography-processed-individual-q51: K 410 chars / Q 55 chars / overlap 0 chars — disjoint
+- **K7** · Intro-Oceanography-processed-individual-q52: K 410 chars / Q 286 chars / overlap 0 chars — disjoint
+- **K7** · Intro-Oceanography-processed-individual-q53: K 410 chars / Q 329 chars / overlap 137 chars — partial overlap
+- **K7** · Intro-Oceanography-processed-individual-q54: K 410 chars / Q 158 chars / overlap 0 chars — disjoint
+- **K7** · Intro-Oceanography-processed-individual-q55: K 410 chars / Q 158 chars / overlap 0 chars — disjoint
+- **K7** · Intro-Oceanography-processed-individual-q56: K 410 chars / Q 260 chars / overlap 260 chars — partial overlap
+- **K8** · Intro-Oceanography-processed-individual-q42: K 244 chars / Q 244 chars / overlap 244 chars — identical
+- **K8** · Intro-Oceanography-processed-individual-q164 (basic): K 244 chars / Q 68 chars / overlap 68 chars — partial overlap
+
+## chunk-018 (12499 chars)
+
+- **K1** · Intro-Oceanography-processed-individual-q57: K 922 chars / Q 288 chars / overlap 288 chars — partial overlap
+- **K1** · Intro-Oceanography-processed-individual-q166 (basic): K 922 chars / Q 69 chars / overlap 69 chars — partial overlap
+- **K1** · Intro-Oceanography-processed-individual-q167 (basic): K 922 chars / Q 41 chars / overlap 41 chars — partial overlap
+- **K1** · Intro-Oceanography-processed-individual-q168 (basic): K 922 chars / Q 120 chars / overlap 120 chars — partial overlap
+- **K1** · Intro-Oceanography-processed-individual-q66: K 922 chars / Q 345 chars / overlap 99 chars — partial overlap
+- **K1** · Intro-Oceanography-processed-individual-q67: K 922 chars / Q 522 chars / overlap 384 chars — partial overlap
+- **K1** · Intro-Oceanography-processed-individual-q68: K 922 chars / Q 386 chars / overlap 386 chars — partial overlap
+- **K1** · Intro-Oceanography-processed-individual-q65: K 922 chars / Q 0 chars / overlap 0 chars — ⚠ no model quotes
+- **K2** · Intro-Oceanography-processed-individual-q58: K 401 chars / Q 282 chars / overlap 282 chars — partial overlap
+- **K2** · Intro-Oceanography-processed-individual-q169 (basic): K 401 chars / Q 127 chars / overlap 127 chars — partial overlap
+- **K2** · Intro-Oceanography-processed-individual-q170 (basic): K 401 chars / Q 106 chars / overlap 106 chars — partial overlap
+- **K2** · Intro-Oceanography-processed-individual-q171 (basic): K 401 chars / Q 98 chars / overlap 0 chars — disjoint
+- **K2** · Intro-Oceanography-processed-individual-q63: K 401 chars / Q 299 chars / overlap 0 chars — disjoint
+- **K2** · Intro-Oceanography-processed-individual-q64: K 401 chars / Q 305 chars / overlap 0 chars — disjoint
+- **K2** · Intro-Oceanography-processed-individual-q65: K 401 chars / Q 322 chars / overlap 119 chars — partial overlap
+- **K2** · Intro-Oceanography-processed-individual-q62: K 401 chars / Q 0 chars / overlap 0 chars — ⚠ no model quotes
+- **K3** · Intro-Oceanography-processed-individual-q59: K 844 chars / Q 564 chars / overlap 564 chars — partial overlap
+- **K3** · Intro-Oceanography-processed-individual-q174 (basic): K 844 chars / Q 270 chars / overlap 270 chars — partial overlap
+- **K3** · Intro-Oceanography-processed-individual-q69: K 844 chars / Q 332 chars / overlap 218 chars — partial overlap
+- **K4** · Intro-Oceanography-processed-individual-q60: K 262 chars / Q 332 chars / overlap 145 chars — partial overlap
+- **K4** · Intro-Oceanography-processed-individual-q176 (basic): K 262 chars / Q 145 chars / overlap 145 chars — partial overlap
+- **K4** · Intro-Oceanography-processed-individual-q177 (basic): K 262 chars / Q 63 chars / overlap 63 chars — partial overlap
+- **K4** · Intro-Oceanography-processed-individual-q70: K 262 chars / Q 262 chars / overlap 262 chars — identical
+- **K4** · Intro-Oceanography-processed-individual-q71: K 262 chars / Q 230 chars / overlap 0 chars — disjoint
+- **K4** · Intro-Oceanography-processed-individual-q72: K 262 chars / Q 237 chars / overlap 117 chars — partial overlap
+- **K5** · Intro-Oceanography-processed-individual-q61: K 706 chars / Q 539 chars / overlap 539 chars — partial overlap
+- **K5** · Intro-Oceanography-processed-individual-q179 (basic): K 706 chars / Q 98 chars / overlap 98 chars — partial overlap
+- **K5** · Intro-Oceanography-processed-individual-q180 (basic): K 706 chars / Q 104 chars / overlap 104 chars — partial overlap
+- **K6** · Intro-Oceanography-processed-individual-q62: K 553 chars / Q 417 chars / overlap 324 chars — partial overlap
+- **K6** · Intro-Oceanography-processed-individual-q181 (basic): K 553 chars / Q 91 chars / overlap 0 chars — disjoint
+- **K6** · Intro-Oceanography-processed-individual-q182 (basic): K 553 chars / Q 155 chars / overlap 0 chars — disjoint
+- **K6** · Intro-Oceanography-processed-individual-q183 (basic): K 553 chars / Q 99 chars / overlap 0 chars — disjoint
+
+## chunk-019 (18913 chars)
+
+- **K1** · Intro-Oceanography-processed-individual-q73: K 316 chars / Q 316 chars / overlap 316 chars — identical
+- **K1** · Intro-Oceanography-processed-individual-q184 (basic): K 316 chars / Q 191 chars / overlap 191 chars — partial overlap
+- **K1** · Intro-Oceanography-processed-individual-q185 (basic): K 316 chars / Q 191 chars / overlap 191 chars — partial overlap
+- **K1** · Intro-Oceanography-processed-individual-q186 (basic): K 316 chars / Q 137 chars / overlap 0 chars — disjoint
+- **K2** · Intro-Oceanography-processed-individual-q74: K 235 chars / Q 269 chars / overlap 131 chars — partial overlap
+- **K2** · Intro-Oceanography-processed-individual-q187 (basic): K 235 chars / Q 131 chars / overlap 131 chars — partial overlap
+- **K2** · Intro-Oceanography-processed-individual-q188 (basic): K 235 chars / Q 235 chars / overlap 235 chars — identical
+- **K2** · Intro-Oceanography-processed-individual-q185 (basic): K 235 chars / Q 0 chars / overlap 0 chars — ⚠ no model quotes
+- **K3** · Intro-Oceanography-processed-individual-q75: K 444 chars / Q 406 chars / overlap 307 chars — partial overlap
+- **K3** · Intro-Oceanography-processed-individual-q189 (basic): K 444 chars / Q 273 chars / overlap 223 chars — partial overlap
+- **K3** · Intro-Oceanography-processed-individual-q190 (basic): K 444 chars / Q 336 chars / overlap 84 chars — partial overlap
+- **K3** · Intro-Oceanography-processed-individual-q191 (basic): K 444 chars / Q 137 chars / overlap 137 chars — partial overlap
+- **K3** · Intro-Oceanography-processed-individual-q86: K 444 chars / Q 24 chars / overlap 0 chars — disjoint
+- **K3** · Intro-Oceanography-processed-individual-q87: K 444 chars / Q 406 chars / overlap 307 chars — partial overlap
+- **K3** · Intro-Oceanography-processed-individual-q88: K 444 chars / Q 161 chars / overlap 137 chars — partial overlap
+- **K4** · Intro-Oceanography-processed-individual-q76: K 209 chars / Q 399 chars / overlap 111 chars — partial overlap
+- **K4** · Intro-Oceanography-processed-individual-q192 (basic): K 209 chars / Q 120 chars / overlap 73 chars — partial overlap
+- **K4** · Intro-Oceanography-processed-individual-q193 (basic): K 209 chars / Q 66 chars / overlap 0 chars — disjoint
+- **K4** · Intro-Oceanography-processed-individual-q194 (basic): K 209 chars / Q 119 chars / overlap 0 chars — disjoint
+- **K5** · Intro-Oceanography-processed-individual-q77: K 262 chars / Q 92 chars / overlap 0 chars — disjoint
+- **K5** · Intro-Oceanography-processed-individual-q195 (basic): K 262 chars / Q 147 chars / overlap 0 chars — disjoint
+- **K5** · Intro-Oceanography-processed-individual-q89: K 262 chars / Q 92 chars / overlap 0 chars — disjoint
+- **K5** · Intro-Oceanography-processed-individual-q90: K 262 chars / Q 217 chars / overlap 0 chars — disjoint
+- **K5** · Intro-Oceanography-processed-individual-q91: K 262 chars / Q 158 chars / overlap 66 chars — partial overlap
+- **K5** · Intro-Oceanography-processed-individual-q87: K 262 chars / Q 0 chars / overlap 0 chars — ⚠ no model quotes
+- **K6** · Intro-Oceanography-processed-individual-q78: K 168 chars / Q 144 chars / overlap 105 chars — partial overlap
+- **K6** · Intro-Oceanography-processed-individual-q198 (basic): K 168 chars / Q 91 chars / overlap 0 chars — disjoint
+- **K6** · Intro-Oceanography-processed-individual-q199 (basic): K 168 chars / Q 178 chars / overlap 0 chars — disjoint
+- **K6** · Intro-Oceanography-processed-individual-q200 (basic): K 168 chars / Q 211 chars / overlap 105 chars — partial overlap
+- **K6** · Intro-Oceanography-processed-individual-q92: K 168 chars / Q 101 chars / overlap 0 chars — disjoint
+- **K6** · Intro-Oceanography-processed-individual-q93: K 168 chars / Q 200 chars / overlap 0 chars — disjoint
+- **K6** · Intro-Oceanography-processed-individual-q94: K 168 chars / Q 101 chars / overlap 0 chars — disjoint
+- **K6** · Intro-Oceanography-processed-individual-q95: K 168 chars / Q 120 chars / overlap 0 chars — disjoint
+- **K6** · Intro-Oceanography-processed-individual-q96: K 168 chars / Q 151 chars / overlap 0 chars — disjoint
+- **K6** · Intro-Oceanography-processed-individual-q97: K 168 chars / Q 278 chars / overlap 105 chars — partial overlap
+- **K7** · Intro-Oceanography-processed-individual-q79: K 211 chars / Q 294 chars / overlap 137 chars — partial overlap
+- **K7** · Intro-Oceanography-processed-individual-q201 (basic): K 211 chars / Q 134 chars / overlap 74 chars — partial overlap
+- **K7** · Intro-Oceanography-processed-individual-q203 (basic): K 211 chars / Q 185 chars / overlap 74 chars — partial overlap
+- **K7** · Intro-Oceanography-processed-individual-q98: K 211 chars / Q 157 chars / overlap 0 chars — disjoint
+- **K7** · Intro-Oceanography-processed-individual-q99: K 211 chars / Q 266 chars / overlap 74 chars — partial overlap
+- **K7** · Intro-Oceanography-processed-individual-q100: K 211 chars / Q 262 chars / overlap 0 chars — disjoint
+- **K7** · Intro-Oceanography-processed-individual-q94: K 211 chars / Q 0 chars / overlap 0 chars — ⚠ no model quotes
+- **K8** · Intro-Oceanography-processed-individual-q80: K 279 chars / Q 344 chars / overlap 101 chars — partial overlap
+- **K8** · Intro-Oceanography-processed-individual-q204 (basic): K 279 chars / Q 127 chars / overlap 0 chars — disjoint
+- **K8** · Intro-Oceanography-processed-individual-q205 (basic): K 279 chars / Q 167 chars / overlap 0 chars — disjoint
+- **K9** · Intro-Oceanography-processed-individual-q81: K 575 chars / Q 442 chars / overlap 359 chars — partial overlap
+- **K9** · Intro-Oceanography-processed-individual-q207 (basic): K 575 chars / Q 99 chars / overlap 99 chars — partial overlap
+- **K9** · Intro-Oceanography-processed-individual-q209 (basic): K 575 chars / Q 175 chars / overlap 0 chars — disjoint
+- **K10** · Intro-Oceanography-processed-individual-q82: K 412 chars / Q 412 chars / overlap 412 chars — identical
+- **K11** · Intro-Oceanography-processed-individual-q83: K 302 chars / Q 267 chars / overlap 152 chars — partial overlap
+- **K11** · Intro-Oceanography-processed-individual-q212 (basic): K 302 chars / Q 89 chars / overlap 0 chars — disjoint
+- **K11** · Intro-Oceanography-processed-individual-q213 (basic): K 302 chars / Q 213 chars / overlap 98 chars — partial overlap
+- **K11** · Intro-Oceanography-processed-individual-q214 (basic): K 302 chars / Q 58 chars / overlap 58 chars — partial overlap
+- **K12** · Intro-Oceanography-processed-individual-q84: K 596 chars / Q 375 chars / overlap 375 chars — partial overlap
+- **K12** · Intro-Oceanography-processed-individual-q215 (basic): K 596 chars / Q 226 chars / overlap 0 chars — disjoint
+- **K12** · Intro-Oceanography-processed-individual-q216 (basic): K 596 chars / Q 159 chars / overlap 0 chars — disjoint
+- **K12** · Intro-Oceanography-processed-individual-q217 (basic): K 596 chars / Q 324 chars / overlap 0 chars — disjoint
+- **K13** · Intro-Oceanography-processed-individual-q85: K 184 chars / Q 142 chars / overlap 142 chars — partial overlap
+- **K13** · Intro-Oceanography-processed-individual-q218 (basic): K 184 chars / Q 142 chars / overlap 142 chars — partial overlap
+- **K13** · Intro-Oceanography-processed-individual-q219 (basic): K 184 chars / Q 88 chars / overlap 88 chars — partial overlap
+- **K13** · Intro-Oceanography-processed-individual-q220 (basic): K 184 chars / Q 54 chars / overlap 54 chars — partial overlap
+
+## chunk-020 (18126 chars)
+
+- **K1** · Intro-Oceanography-processed-individual-q101: K 293 chars / Q 293 chars / overlap 293 chars — identical
+- **K1** · Intro-Oceanography-processed-individual-q221 (basic): K 293 chars / Q 83 chars / overlap 0 chars — disjoint
+- **K1** · Intro-Oceanography-processed-individual-q222 (basic): K 293 chars / Q 134 chars / overlap 0 chars — disjoint
+- **K1** · Intro-Oceanography-processed-individual-q223 (basic): K 293 chars / Q 144 chars / overlap 144 chars — partial overlap
+- **K1** · Intro-Oceanography-processed-individual-q111: K 293 chars / Q 251 chars / overlap 0 chars — disjoint
+- **K2** · Intro-Oceanography-processed-individual-q102: K 224 chars / Q 454 chars / overlap 224 chars — partial overlap
+- **K2** · Intro-Oceanography-processed-individual-q224 (basic): K 224 chars / Q 83 chars / overlap 83 chars — partial overlap
+- **K2** · Intro-Oceanography-processed-individual-q225 (basic): K 224 chars / Q 32 chars / overlap 32 chars — partial overlap
+- **K2** · Intro-Oceanography-processed-individual-q226 (basic): K 224 chars / Q 70 chars / overlap 0 chars — disjoint
+- **K3** · Intro-Oceanography-processed-individual-q103: K 234 chars / Q 233 chars / overlap 233 chars — partial overlap
+- **K3** · Intro-Oceanography-processed-individual-q227 (basic): K 234 chars / Q 46 chars / overlap 46 chars — partial overlap
+- **K3** · Intro-Oceanography-processed-individual-q229 (basic): K 234 chars / Q 70 chars / overlap 70 chars — partial overlap
+- **K4** · Intro-Oceanography-processed-individual-q104: K 288 chars / Q 288 chars / overlap 288 chars — identical
+- **K4** · Intro-Oceanography-processed-individual-q230 (basic): K 288 chars / Q 144 chars / overlap 0 chars — disjoint
+- **K4** · Intro-Oceanography-processed-individual-q231 (basic): K 288 chars / Q 0 chars / overlap 0 chars — ⚠ no model quotes
+- **K4** · Intro-Oceanography-processed-individual-q232 (basic): K 288 chars / Q 146 chars / overlap 146 chars — partial overlap
+- **K5** · Intro-Oceanography-processed-individual-q105: K 313 chars / Q 293 chars / overlap 120 chars — partial overlap
+- **K5** · Intro-Oceanography-processed-individual-q233 (basic): K 313 chars / Q 50 chars / overlap 0 chars — disjoint
+- **K5** · Intro-Oceanography-processed-individual-q235 (basic): K 313 chars / Q 151 chars / overlap 111 chars — partial overlap
+- **K5** · Intro-Oceanography-processed-individual-q112: K 313 chars / Q 121 chars / overlap 81 chars — partial overlap
+- **K5** · Intro-Oceanography-processed-individual-q113: K 313 chars / Q 155 chars / overlap 0 chars — disjoint
+- **K6** · Intro-Oceanography-processed-individual-q106: K 267 chars / Q 267 chars / overlap 267 chars — identical
+- **K6** · Intro-Oceanography-processed-individual-q236 (basic): K 267 chars / Q 141 chars / overlap 0 chars — disjoint
+- **K6** · Intro-Oceanography-processed-individual-q237 (basic): K 267 chars / Q 141 chars / overlap 0 chars — disjoint
+- **K6** · Intro-Oceanography-processed-individual-q238 (basic): K 267 chars / Q 0 chars / overlap 0 chars — ⚠ no model quotes
+- **K6** · Intro-Oceanography-processed-individual-q114: K 267 chars / Q 372 chars / overlap 0 chars — disjoint
+- **K6** · Intro-Oceanography-processed-individual-q115: K 267 chars / Q 168 chars / overlap 0 chars — disjoint
+- **K7** · Intro-Oceanography-processed-individual-q107: K 152 chars / Q 279 chars / overlap 152 chars — partial overlap
+- **K7** · Intro-Oceanography-processed-individual-q239 (basic): K 152 chars / Q 213 chars / overlap 0 chars — disjoint
+- **K7** · Intro-Oceanography-processed-individual-q240 (basic): K 152 chars / Q 146 chars / overlap 0 chars — disjoint
+- **K7** · Intro-Oceanography-processed-individual-q241 (basic): K 152 chars / Q 0 chars / overlap 0 chars — ⚠ no model quotes
+- **K8** · Intro-Oceanography-processed-individual-q108: K 376 chars / Q 376 chars / overlap 376 chars — identical
+- **K8** · Intro-Oceanography-processed-individual-q242 (basic): K 376 chars / Q 115 chars / overlap 115 chars — partial overlap
+- **K8** · Intro-Oceanography-processed-individual-q243 (basic): K 376 chars / Q 132 chars / overlap 132 chars — partial overlap
+- **K8** · Intro-Oceanography-processed-individual-q244 (basic): K 376 chars / Q 115 chars / overlap 115 chars — partial overlap
+- **K9** · Intro-Oceanography-processed-individual-q109: K 274 chars / Q 410 chars / overlap 274 chars — partial overlap
+- **K9** · Intro-Oceanography-processed-individual-q245 (basic): K 274 chars / Q 138 chars / overlap 0 chars — disjoint
+- **K9** · Intro-Oceanography-processed-individual-q246 (basic): K 274 chars / Q 148 chars / overlap 148 chars — partial overlap
+- **K9** · Intro-Oceanography-processed-individual-q247 (basic): K 274 chars / Q 115 chars / overlap 0 chars — disjoint
+- **K10** · Intro-Oceanography-processed-individual-q110: K 604 chars / Q 420 chars / overlap 304 chars — partial overlap
+- **K10** · Intro-Oceanography-processed-individual-q248 (basic): K 604 chars / Q 197 chars / overlap 0 chars — disjoint
+- **K10** · Intro-Oceanography-processed-individual-q249 (basic): K 604 chars / Q 153 chars / overlap 153 chars — partial overlap
+- **K10** · Intro-Oceanography-processed-individual-q250 (basic): K 604 chars / Q 67 chars / overlap 0 chars — disjoint
+
+## Totals
+
+- Knowledge points: 47; questions: 240
+- Questions with located verified evidence: 226 (identical to K: 10, partial overlap: 121, disjoint from K: 95)
+- Questions without reliable question evidence: 14 (no quotes returned: 14, quotes not locatable: 0)
+- Character totals: K evidence 80628, Q evidence 45846, overlap 22189, K-unique 58439, Q-unique 23657
+
+## Questions without reliable question evidence
+
+- Intro-Oceanography-processed-individual-q151 (chunk-17 K2, no model quotes returned)
+- Intro-Oceanography-processed-individual-q153 (chunk-17 K3, no model quotes returned)
+- Intro-Oceanography-processed-individual-q154 (chunk-17 K3, no model quotes returned)
+- Intro-Oceanography-processed-individual-q158 (chunk-17 K5, no model quotes returned)
+- Intro-Oceanography-processed-individual-q161 (chunk-17 K6, no model quotes returned)
+- Intro-Oceanography-processed-individual-q162 (chunk-17 K7, no model quotes returned)
+- Intro-Oceanography-processed-individual-q65 (chunk-18 K1, no model quotes returned)
+- Intro-Oceanography-processed-individual-q62 (chunk-18 K2, no model quotes returned)
+- Intro-Oceanography-processed-individual-q185 (chunk-19 K2, no model quotes returned)
+- Intro-Oceanography-processed-individual-q87 (chunk-19 K5, no model quotes returned)
+- Intro-Oceanography-processed-individual-q94 (chunk-19 K7, no model quotes returned)
+- Intro-Oceanography-processed-individual-q231 (chunk-20 K4, no model quotes returned)
+- Intro-Oceanography-processed-individual-q238 (chunk-20 K6, no model quotes returned)
+- Intro-Oceanography-processed-individual-q241 (chunk-20 K7, no model quotes returned)

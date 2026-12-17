@@ -37,6 +37,7 @@ function parseArgs(argv) {
     else if (a === "--out") out.out = argv[++i];
     else if (a === "--run") out.run = argv[++i];
     else if (a === "--only") out.only = argv[++i].split(",").map((x) => { x = x.trim(); return x === "basic" ? "individual_basic" : x; }).filter(Boolean);
+    else if (a === "--only-chunks") out.onlyChunks = argv[++i].split(",").map((x) => parseInt(x.trim(), 10)).filter((n) => Number.isFinite(n));
     else if (a === "--per-chunk-max-chars") out.perChunkMaxChars = Number(argv[++i]);
     else if (a === "--max-context-chars") out.maxContextChars = Number(argv[++i]);
     else if (a === "--force") out.force = true;
@@ -145,6 +146,7 @@ async function main() {
     run,
     settings,
     onlyTypes: args.only,
+    onlyChunks: args.onlyChunks || null,
     force: args.force === true,
     log: (l) => console.log(new Date().toISOString().slice(11, 19), l),
     stop: { stopped: false },

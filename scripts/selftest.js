@@ -341,11 +341,103 @@ console.log("== individual 总览 ==");
   ]);
   const ovRes = ov.buildOverviewParts({ chunksPath: path.join(dir, "docA-processed-chunks.jsonl"), stem: "docA-processed", documentTitle: "DocA", saveDir: dir, qByKp, qRun: "docA-processed-individual" });
   const text = ovRes.parts[0].markdown;
-  check("总览(individual)：头部含问题统计行", text.includes("individual 问题：单个问 2 条 + 基础问 1 条"));
-  check("总览(individual)：知识点笔记后就地附 📕 单个问与 📗 基础问", text.includes(">   - 📕 单个问：What does the alpha sentence claim?") && text.includes(">   - 📗 基础问：Define the alpha concept."));
+  check("总览(individual)：头部含问题统计行", text.includes("Individual questions: 2 individual + 1 basic"));
+  check("总览(individual)：知识点笔记后就地附 📕 单个问与 📗 基础问（知识点同色文本）", text.includes(">   - 📕 Individual question: <span style=\"color:") && text.includes(">   - 📗 Basic question: <span style=\"color:") && text.includes("What does the alpha sentence claim?") && text.includes("Define the alpha concept."));
   check("总览(individual)：无证据块末知识点同样附问题", text.includes("Ask about beta."));
   const ovOut = ov.writeOverviewMd({ chunksPath: path.join(dir, "docA-processed-chunks.jsonl"), stem: "docA-processed-individual", documentTitle: "DocA", saveDir: dir, qByKp, qRun: "docA-processed-individual", log: () => {} });
   check("总览(individual)：writeOverviewMd 落盘 <run>-overview1.md", ovOut && fs.existsSync(ovOut.outPaths[0]) && ovOut.outPaths[0].endsWith("docA-processed-individual-overview1.md"));
+}
+
+// == 证据定位契约与 K 边框 / 问题阴影双掩码渲染（任务回归 14 项） ==
+console.log("== 证据定位与双掩码渲染 ==");
+{
+  const ov = require("../server/overview-md");
+  const C = ov.PALETTE[0]; // 单知识点 → 固定第一色
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cqf-ev-selftest-"));
+  const content = "Alpha body sentence. Middle shared words here. Gamma ending sentence.\n\nDelta second paragraph.";
+  fs.writeFileSync(path.join(dir, "docA-processed-chunks.jsonl"),
+    JSON.stringify({ index: 1, summary: "C1", charLen: content.length, content, documentTitle: "DocA" }) + "\n", "utf8");
+  const kp = { id: "K1", proposition: "alpha point", knowledgeType: "fact", sourceEvidence: ["Alpha body sentence. Middle shared words here."] };
+  fs.writeFileSync(path.join(dir, "docA-processed-knowledge.jsonl"),
+    JSON.stringify({ schemaVersion: 1, documentId: "docA-processed", chunkIndex: 1, chunkId: "chunk-001", sections: { chapterPath: ["Ch1"] }, extractionStatus: "success", knowledge: [kp] }) + "\n", "utf8");
+  const chunksPath = path.join(dir, "docA-processed-chunks.jsonl");
+  const build = (qEntries) => ov.buildOverviewParts({ chunksPath, stem: "docA-processed", documentTitle: "DocA", saveDir: dir, qByKp: new Map([["1::K1", qEntries]]), qRun: "t" }).parts[0].markdown;
+
+  // 1. K 依据渲染为边框而非旧填充背景
+  const md1 = build([{ type: "individual", question: "Q one?", evidenceQuotes: ["Gamma ending sentence."] }]);
+  check("K 依据用边框（无旧式填充背景包裹证据句）", md1.includes(`<span style="border:1.5px solid ${C.fg}; border-radius:3px; padding:0 2px;">Alpha body sentence.`) && !new RegExp(`background-color:${C.bg}; border-radius:3px; padding:0 3px;\">Alpha body`).test(md1));
+  // 2. 问题依据渲染为阴影
+  check("问题依据用同色 inset 阴影", md1.includes(`box-shadow: inset 0 -0.6em 0 ${C.bg}; border-radius:2px;">Gamma ending sentence.`));
+  // 3. 四要素同色：边框 fg / 笔记 fg+bg / 问题文本 fg / 问题阴影 bg
+  check("同色四要素（K 边框·笔记·问题文本·问题阴影）", md1.includes(`border:1.5px solid ${C.fg}`) && md1.includes(`background-color:${C.bg}; color:${C.fg}`) && md1.includes(`<span style="color:${C.fg};">Q one?</span>`) && md1.includes(`inset 0 -0.6em 0 ${C.bg}`));
+  // 4. K/Q 依据部分重叠 → 重叠段边框+阴影叠加
+  const md4 = build([{ type: "individual", question: "Q overlap?", evidenceQuotes: ["Middle shared words here. Gamma ending sentence."] }]);
+  check("K/Q 部分重叠段同时带边框与阴影", /<span style="border:1\.5px solid [^"]*box-shadow: inset 0 -0\.6em 0 [^"]*">Middle shared words here\.<\/span>/.test(md4));
+  // 5. K/Q 依据完全相同 → 正常渲染且标签平衡
+  const md5 = build([{ type: "individual", question: "Q same?", evidenceQuotes: ["Alpha body sentence. Middle shared words here."] }]);
+  check("K/Q 完全相同可渲染且 span 标签平衡", (() => { const o = (md5.match(/<span/g) || []).length; const c = (md5.match(/<\/span>/g) || []).length; return o === c && o > 0; })());
+  // 6. 问题依据多段不连续
+  const md6 = build([{ type: "individual", question: "Q multi?", evidenceQuotes: ["Alpha body sentence.", "Gamma ending sentence."] }]);
+  check("问题依据支持多段不连续区间", (md6.match(/box-shadow: inset 0 -0\.6em 0/g) || []).length >= 2);
+  // 7. 短前缀命中不产生长误高亮
+  {
+    const norm = ov.buildNormMap(content);
+    const fake = "Alpha body sentence. Middle shared WORDS DIFFER completely fabricated continuation that is not in the source text at all and goes on and on beyond one hundred twenty chars.";
+    const r = ov.findQuote(content, norm, fake);
+    check("仅前缀命中 → 标记 partial 且不给区间", !!r && r.verified === false && r.partial === true && r.start === -1);
+    const lk = ov.locateKnowledge(content, [{ id: "K1", proposition: "p", sourceEvidence: [fake] }]);
+    check("仅前缀命中的知识点不产生任何高亮字符", lk.charCount[0] === 0 && lk.lastEnd[0] === -1);
+  }
+  // 8. 歧义重复引文不任意定位
+  {
+    const dup = `${content}\n\nAlpha body sentence. Middle shared words here.`;
+    const r = ov.findQuote(dup, ov.buildNormMap(dup), "Alpha body sentence.");
+    check("多次出现的引文判为歧义且不高亮", !!r && r.verified === false && r.method === "ambiguous" && r.occurrences === 2);
+  }
+  // 9. 缺问题证据 → 正文不造阴影，问题行带小注
+  const md9 = build([{ type: "individual", question: "Q no evidence?" }]);
+  check("缺问题依据：不绘制阴影且追加「依据未定位」小注", !md9.includes("box-shadow") && md9.includes("(source evidence not located)") && md9.includes("Q no evidence?"));
+  // 10. sourceContexts 全文绝不作问题证据
+  const md10 = build([{ type: "individual", question: "Q ctx?", sourceContexts: [{ content }], evidenceQuotes: null }]);
+  check("sourceContexts[].content 不被当作问题依据（无阴影）", !md10.includes("box-shadow"));
+  // 11. 复杂夹具下 HTML 标签平衡
+  {
+    const rich = "# Heading One\n\nIntro paragraph with *emphasis* and `inline code` words here.\n\n$$\n u = f v \\\\\\ v = g u \n$$\n\n- list item one about alpha\n- list item two about beta\n\n| col A | col B |\n|---|---|\n| x | y |\n\n> quoted block line\n\nFinal tail paragraph stays plain.";
+    fs.writeFileSync(path.join(dir, "docB-processed-chunks.jsonl"), JSON.stringify({ index: 1, summary: "C", charLen: rich.length, content: rich, documentTitle: "DocB" }) + "\n", "utf8");
+    fs.writeFileSync(path.join(dir, "docB-processed-knowledge.jsonl"), JSON.stringify({ schemaVersion: 1, documentId: "docB-processed", chunkIndex: 1, chunkId: "chunk-001", sections: { chapterPath: ["C"] }, extractionStatus: "success", knowledge: [{ id: "K1", proposition: "list alpha", knowledgeType: "fact", sourceEvidence: ["list item one about alpha"] }] }) + "\n", "utf8");
+    const mdR = ov.buildOverviewParts({ chunksPath: path.join(dir, "docB-processed-chunks.jsonl"), stem: "docB-processed", documentTitle: "DocB", saveDir: dir, qByKp: new Map([["1::K1", [{ type: "individual", question: "Q rich?", evidenceQuotes: ["list item two about beta"] }]]]), qRun: "t" }).parts[0].markdown;
+    const opens = (mdR.match(/<span/g) || []).length, closes = (mdR.match(/<\/span>/g) || []).length;
+    const dOpens = (mdR.match(/<div/g) || []).length, dCloses = (mdR.match(/<\/div>/g) || []).length;
+    check("HTML 标签平衡（span/div）", opens === closes && dOpens === dCloses);
+    // 12. 公式/列表/标题/表格/行内代码/引用可读性
+    check("公式 $$ 定界符与列表标记保留（标记符在 span 外）", (mdR.match(/\$\$/g) || []).length === 2 && /^- <span style="border:1\.5px solid [^"]+">list item one about alpha<\/span>$/m.test(mdR) && mdR.includes("# Heading One") && mdR.includes("| col A | col B |") && mdR.includes("`inline code`") && mdR.includes("> quoted block line"));
+    check("列表项内 K 边框与 Q 阴影并存于各自项", mdR.includes("border:1.5px solid") && mdR.includes("box-shadow: inset"));
+  }
+  // 13. 长块样式不泄漏到证据区间之外
+  {
+    const tail = "TAILPLAIN ".repeat(200).trim();
+    const long = `Lead evidence sentence here. ${tail}`;
+    const kAssign = new Int32Array(long.length).fill(-1);
+    for (let i = 0; i < 28; i++) kAssign[i] = 0;
+    const html = ov.renderSegmented(long, 0, kAssign, null, ov.PALETTE);
+    check("长块渲染：span 只覆盖证据区间、尾部纯文本无样式泄漏", html.endsWith(tail.slice(40)) && (html.match(/<span/g) || []).length === 1 && html.indexOf("</span>") < html.indexOf("TAILPLAIN"));
+  }
+  // 14. 定向重建 overview2 不动其他部
+  {
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), "cqf-ov-part-"));
+    const rows5 = [];
+    for (let i = 1; i <= 5; i++) rows5.push({ index: i, summary: `C${i}`, charLen: 30, content: `Chunk ${i} body sentence alpha.`, documentTitle: "DocP" });
+    fs.writeFileSync(path.join(dir2, "docP-processed-chunks.jsonl"), rows5.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+    fs.writeFileSync(path.join(dir2, "docP-processed-knowledge.jsonl"), rows5.map((r) => JSON.stringify({ schemaVersion: 1, documentId: "docP-processed", chunkIndex: r.index, chunkId: `chunk-${String(r.index).padStart(3, "0")}`, sections: { chapterPath: ["C"] }, extractionStatus: "success", knowledge: [{ id: "K1", proposition: `p${r.index}`, knowledgeType: "fact", sourceEvidence: ["body sentence alpha"] }] })).join("\n") + "\n", "utf8");
+    const cp = path.join(dir2, "docP-processed-chunks.jsonl");
+    const q0 = new Map([["3::K1", [{ type: "individual", question: "Old question three?" }]]]);
+    ov.writeOverviewMd({ chunksPath: cp, stem: "docP-processed", documentTitle: "P", saveDir: dir2, qByKp: q0, maxChunksPerPart: 2, log: () => {} });
+    const before1 = fs.readFileSync(path.join(dir2, "docP-processed-overview1.md"), "utf8");
+    const before3 = fs.readFileSync(path.join(dir2, "docP-processed-overview3.md"), "utf8");
+    const q1 = new Map([["3::K1", [{ type: "individual", question: "New question three revised?" }]]]);
+    ov.writeOverviewMd({ chunksPath: cp, stem: "docP-processed", documentTitle: "P", saveDir: dir2, qByKp: q1, maxChunksPerPart: 2, onlyPart: 2, log: () => {} });
+    check("定向重建：overview1/3 原样保留、overview2 更新", fs.readFileSync(path.join(dir2, "docP-processed-overview1.md"), "utf8") === before1 && fs.readFileSync(path.join(dir2, "docP-processed-overview3.md"), "utf8") === before3 && fs.readFileSync(path.join(dir2, "docP-processed-overview2.md"), "utf8").includes("New question three revised?"));
+  }
 }
 
 // == 数学目标规划 / 基础问去重 / 覆盖审计 ==
@@ -385,6 +477,14 @@ console.log("== 数学目标 · 去重 · 覆盖 ==");
   const ng = require("../server/generation");
   const norm2 = ng.normalizeGenerated([{ plan_id: "p1", question: "First question here?" }, { plan_id: "p1", question: "Different question entirely?" }], [{ planId: "p1" }], { log: () => {} });
   check("生成归一化：同 plan 多问只收首问", norm2.items.length === 1 && norm2.items[0].question === "First question here?" && norm2.dropped.some((d) => d.includes("同 plan 多问")));
+  // 证据契约：evidence_quotes 透传（截断/限量/去空）
+  const norm3 = ng.normalizeGenerated([{ plan_id: "p1", question: "First question here?", evidence_quotes: ["  A verbatim source sentence.  ", "", "x".repeat(900), null] }], [{ planId: "p1" }], { log: () => {} });
+  check("生成归一化：evidence_quotes 透传（去空·限量·截断）", norm3.items.length === 1 && norm3.items[0].evidenceQuotes.length === 2 && norm3.items[0].evidenceQuotes[0] === "A verbatim source sentence." && norm3.items[0].evidenceQuotes[1].length === 800);
+  // autoEvidence 不捕获上下文包注入的元信息行
+  const { autoEvidence } = require("../server/qutil");
+  const ctxJunk = "Knowledge Point [doc::chunk-001::K8]: Ekman theory validity limited by idealized assumptions about winds and oscillations.\n\nInertial currents are caused by rapid changes of wind at the sea surface.";
+  const evQ = autoEvidence("What produces the largest inertial oscillations when winds change rapidly?", ctxJunk);
+  check("autoEvidence 排除上下文包元信息行（Knowledge Point […] 不作证据）", !!evQ && !evQ.startsWith("Knowledge Point [") && evQ.includes("Inertial currents"));
   // 修订: 锚点按证据位置就近校正
   const kA = { ...node, nodeId: "doc::chunk-001::KA", sourceEvidence: ["alpha beginning text"] };
   const kB = { ...node, nodeId: "doc::chunk-001::KB", sourceEvidence: ["omega ending text"] };

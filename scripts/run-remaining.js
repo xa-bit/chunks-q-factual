@@ -6,7 +6,7 @@ const path = require("path");
 
 const KEY = fs.readFileSync("/tmp/.dskey", "utf8").trim();
 const RUN = "/Users/xsc/d/git project/chunks-q-factual/scripts/run-questions.js";
-const TRY = "/Users/xsc/d/try";
+const TRY = "/Users/xsc/d/try/book";
 
 const TASKS = [
   {
